@@ -41,8 +41,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.zdes.data.ImageUtils
 
 @Composable
-fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
-    var contribute by remember { mutableStateOf(false) }
+fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
+    var offlineDialog by remember { mutableStateOf(false) }
+    val offline = vm.offline
+    if (offlineDialog) OfflineDialog(vm) { offlineDialog = false }
+    var contribute by remember(offline) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -90,7 +93,7 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () ->
     }
 
     if (!hasCamera) {
-        PermissionExplainer(onCollection, { gallery.launch("image/*") }, { serverSettings = true }) {
+        PermissionExplainer(offline, { offlineDialog = true }, onCollection, { gallery.launch("image/*") }, { serverSettings = true }) {
             permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
         }
         return
@@ -136,19 +139,24 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () ->
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (BuildConfig.DEBUG) {
-                IconButton(onClick = { serverSettings = true }, enabled = !busy) {
+            if (BuildConfig.DEBUG && !offline) {
+                IconButton(onClick = { serverSettings = true }, enabled = !busy && !vm.installing) {
                     Icon(Icons.Default.Settings, contentDescription = "Сервер", tint = Color.White)
                 }
             }
-            TextButton(onClick = onCollection, enabled = !busy) {
-                Text("Мои находки", color = Color.White)
+            TextButton(onClick = { offlineDialog = true }, enabled = !busy) {
+                Text(if (offline) "Офлайн ✓" else "Офлайн", color = Color.White)
             }
-            TextButton(
-                enabled = !busy,
+            if (offline) TextButton(onClick = { vm.localSearch(null, true) }, enabled = !busy && !vm.installing) {
+                Text("Все доски", color = Color.White)
+            } else TextButton(onClick = onCollection, enabled = !busy && !vm.installing) {
+                Text("Находки", color = Color.White)
+            }
+            if (!offline) TextButton(
+                enabled = !busy && !vm.installing,
                 onClick = { if (contribute) contribute = false else confirm = true },
             ) {
-                Text(if (contribute) "✓ Добавить" else "Добавить доску", color = Color.White)
+                Text(if (contribute) "✓ Добавить" else "Добавить", color = Color.White)
             }
         }
         if (confirm) {
@@ -194,7 +202,8 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () ->
         )
 
         Text(
-            "Снимок отправляется на сервер и в GigaChat для чтения надписи",
+            if (offline) "Поиск на телефоне · " + vm.packTitle.orEmpty()
+            else "Снимок отправляется на сервер и в GigaChat для чтения надписи",
             color = Color.White, textAlign = TextAlign.Center,
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
@@ -210,7 +219,7 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () ->
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { gallery.launch("image/*") }, enabled = !busy) {
+            IconButton(onClick = { gallery.launch("image/*") }, enabled = !busy && !vm.installing) {
                 Icon(Icons.Default.PhotoLibrary, contentDescription = "Из галереи", tint = Color.White)
             }
             IconButton(onClick = { flashOn = !flashOn }) {
@@ -225,7 +234,7 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () ->
                 Modifier
                     .size(74.dp)
                     .background(Color.White, CircleShape)
-                    .clickable(enabled = !busy) {
+                    .clickable(enabled = !busy && !vm.installing) {
                         busy = true
                         imageCapture.takePicture(
                             ContextCompat.getMainExecutor(context),
@@ -267,6 +276,7 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () ->
 
 @Composable
 private fun PermissionExplainer(
+    offline: Boolean, onOffline: () -> Unit,
     onCollection: () -> Unit, onGallery: () -> Unit, onSettings: () -> Unit, onRequest: () -> Unit,
 ) {
     Column(
@@ -281,14 +291,16 @@ private fun PermissionExplainer(
         Spacer(Modifier.height(12.dp))
         Text(
             "Приложение узнаёт человека по фотографии таблички. Можно выбрать фото из галереи. " +
-                "Снимок отправляется на сервер и в GigaChat для чтения надписи.",
+                (if (offline) "Снимок обрабатывается на телефоне."
+                else "Снимок отправляется на сервер и в GigaChat для чтения надписи."),
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onRequest) { Text("Разрешить") }
         TextButton(onClick = onGallery) { Text("Из галереи") }
-        TextButton(onClick = onCollection) { Text("Мои находки") }
+        TextButton(onClick = onOffline) { Text("Офлайн") }
+        if (!offline) TextButton(onClick = onCollection) { Text("Мои находки") }
         if (BuildConfig.DEBUG) TextButton(onClick = onSettings) { Text("Сервер") }
     }
 }

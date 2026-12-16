@@ -1,6 +1,12 @@
 package app.zdes.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import app.zdes.data.LocalPlaque
+import app.zdes.data.LocalResults
+import app.zdes.data.OfflineCatalog
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,6 +30,8 @@ data class Bookmark(val personId: Int, val plaqueId: Int, val name: String) {
 sealed interface Screen {
     data object Collection : Screen
     data object Camera : Screen
+    data class LocalList(val data: LocalResults) : Screen
+    data class LocalCard(val plaque: LocalPlaque) : Screen
     data class Processing(val stage: String) : Screen
     data class Candidates(val items: List<PlaqueBrief>, val gallery: Boolean) : Screen
     data class Person(val card: PersonCard) : Screen
@@ -66,6 +74,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _finds.value = readFinds()
     }
 
+    private val catalog = OfflineCatalog(app)
+    private val settings = app.getSharedPreferences("offline", Context.MODE_PRIVATE)
+    var packTitle by mutableStateOf(settings.getString("pack", null))
+        private set
+    var offline by mutableStateOf(settings.getBoolean("offline", false))
+        private set
+    var installing by mutableStateOf(false)
+        private set
+    var importMessage by mutableStateOf<String?>(null)
+        private set
+
+    fun setLocalMode(value: Boolean) {
+        offline = value && packTitle != null
+        settings.edit().putBoolean("offline", offline).apply()
+    }
+
+    fun importPack(uri: android.net.Uri) {
+        if (installing) return
+        installing = true
+        importMessage = null
+        viewModelScope.launch {
+            try {
+                packTitle = withContext(Dispatchers.IO) { catalog.install(uri) }
+                settings.edit().putString("pack", packTitle).apply()
+                setLocalMode(true)
+                importMessage = "Готово. Для проверки выберите снимок из галереи."
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                importMessage = "Не удалось загрузить каталог. Проверьте формат и размер до 12 МБ."
+            } finally { installing = false }
+        }
+    }
+
+    fun removePack() {
+        catalog.remove()
+        packTitle = null
+        importMessage = null
+        settings.edit().clear().apply()
+        setLocalMode(false)
+    }
+
+    fun localDetail(item: LocalPlaque) = push(Screen.LocalCard(item))
+
+    fun localSearch(photo: ByteArray?, ignoreLocation: Boolean) {
+        if (current !is Screen.LocalList) push(Screen.Processing("Ищу на телефоне"))
+        else replace(Screen.Processing("Ищу на телефоне"))
+        loading = viewModelScope.launch {
+            try {
+                val loc = if (ignoreLocation) null else DeviceLocation.last(getApplication(), refresh = true)
+                val results = withContext(Dispatchers.IO) { catalog.find(photo, loc) }
+                replace(Screen.LocalList(results))
+                results.match?.let { localDetail(it) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
+            }
+        }
+    }
+
     fun collection() = push(Screen.Collection)
 
     private fun push(screen: Screen) {
@@ -89,6 +156,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun recognize(photo: ByteArray, contribute: Boolean, gallery: Boolean) {
+        if (offline) return localSearch(photo, gallery)
         push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
         loading = viewModelScope.launch {
             val location = if (gallery) null else DeviceLocation.last(getApplication(), refresh = contribute)
@@ -124,6 +192,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openPerson(personId: Int, plaqueId: Int? = null, replaceCurrent: Boolean = false, gallery: Boolean = false) {
+        if (offline) {
+            push(Screen.Failure("Сетевая карточка", "Для этой закладки нужен сервер. Выберите доску в каталоге на телефоне."))
+            return
+        }
         if (!replaceCurrent) push(Screen.Processing("Открываю"))
         loading = viewModelScope.launch {
             val location = if (gallery) null else DeviceLocation.last(getApplication())
@@ -140,6 +212,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openNearby() {
+        if (offline) return localSearch(null, false)
         push(Screen.Processing("Смотрю, что рядом"))
         loading = viewModelScope.launch {
             val location = DeviceLocation.last(getApplication(), refresh = true)
