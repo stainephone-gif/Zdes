@@ -16,7 +16,7 @@ def review(c, person_id, status, editor):
     with c:
         changed = c.execute(
             'UPDATE person SET description_status=?, verified_at=?, verified_by=? '
-            'WHERE id=? AND id IN (SELECT person_id FROM story)',
+            "WHERE id=? AND id IN (SELECT person_id FROM story WHERE model!='demo')",
             (status, datetime.now(timezone.utc).isoformat() if status == 'verified' else None,
              editor if status == 'verified' else None, person_id))
         if not changed.rowcount:
@@ -40,6 +40,6 @@ if __name__ == '__main__':
         for row in c.execute(
             'SELECT p.id, p.full_name, p.description_status, t.fact, p.short_description, s.url '
             'FROM story t JOIN person p ON p.id=t.person_id JOIN source s ON s.id=t.source_id '
-            'WHERE ? IS NULL OR p.id=?', (args.person, args.person)
+            "WHERE t.model!='demo' AND (? IS NULL OR p.id=?)", (args.person, args.person)
         ):
             print(*row, sep='\n', end='\n\n')

@@ -41,6 +41,7 @@ fun PersonScreen(
         Spacer(Modifier.height(12.dp))
         Text(
             when (card.cardStatus) {
+                "demo" -> "Демонстрационная запись"
                 "ai_generated" -> "Текст создан ИИ · ожидает проверки"
                 "verified" -> "Текст проверен редактором"
                 "needs_review" -> "Текст на проверке"

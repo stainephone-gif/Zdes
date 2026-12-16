@@ -193,6 +193,7 @@ def person_card(person_id: int, lat: float | None = None, lon: float | None = No
         'short_description': None if review else person['short_description'],
         'card_status': ('needs_review' if review else
                         'verified' if person['description_status'] == 'verified' else
+                        'demo' if person['description_status'] == 'demo' else
                         'ai_generated' if story else 'unverified'),
         'description_status': person['description_status'],
         'portrait_url': person['portrait_url'],
@@ -316,6 +317,8 @@ def recognize(
         if status == 'not_found' and can_add:
             try:
                 result = discovery.discover(c, name, lat, lon, relation)
+                if not result:
+                    note = 'Не удалось однозначно подтвердить имя и место. Доска не добавлена.'
                 if result:
                     plaque_id, person_id, outcome = result
                     row = c.execute('SELECT * FROM plaque WHERE id=?', (plaque_id,)).fetchone()
@@ -327,6 +330,10 @@ def recognize(
             except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as error:
                 log.warning('Discovery failed: %s', type(error).__name__)
                 note = 'Не удалось проверить источники или подготовить текст. Попробуйте позже.'
+        elif status == 'not_found' and contribute and not DISCOVERY:
+            note = 'Пополнение базы на этом сервере выключено. Можно искать известные доски.'
+        elif status == 'not_found' and DISCOVERY and not contribute and name and relation:
+            note = 'Доски нет в каталоге. Нажмите «Снять ещё раз», затем «Добавить доску».'
         elif status == 'not_found' and DISCOVERY and contribute and not precise:
             note = 'Для добавления новой доски нужна свежая геопозиция с точностью до 30 м.'
 
