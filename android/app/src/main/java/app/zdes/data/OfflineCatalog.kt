@@ -8,6 +8,7 @@ import android.util.AtomicFile
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
@@ -39,8 +40,24 @@ data class LocalResults(
 )
 
 // Упаковка и чтение не требуют подключения. Отсутствие точки у записи допустимо для галереи.
-class OfflineCatalog(private val context: Context) {
+private fun bundledCatalog(context: Context): (() -> InputStream)? {
+    // Only inspect the APK directory here. Parse the large asset on the search dispatcher.
+    val assets = context.assets
+    if (assets.list("zdes")?.contains("catalog.json") != true) return null
+    return { assets.open("zdes/catalog.json") }
+}
+
+class OfflineCatalog(
+    private val context: Context,
+    private val bundled: (() -> InputStream)? = bundledCatalog(context),
+) {
     private val file = AtomicFile(File(context.filesDir, "local-plaques.json"))
+
+    private val additions = AtomicFile(File(context.filesDir, "bundled-references.json"))
+    private var cached: LocalPack? = null
+    val hasBundle get() = bundled != null
+    val hasImport get() = file.baseFile.isFile
+    val defaultTitle get() = if (hasBundle) "Встроенный каталог" else null
 
     private fun decode(bytes: ByteArray, importing: Boolean = false): LocalPack {
         val pack = Json.decodeFromString<LocalPack>(bytes.decodeToString(throwOnInvalidSequence = true))
@@ -58,8 +75,8 @@ class OfflineCatalog(private val context: Context) {
         return pack
     }
 
-    @Synchronized fun install(uri: Uri): String {
-        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+    private fun boundedBytes(stream: InputStream): ByteArray =
+        stream.use { input ->
             val output = ByteArrayOutputStream()
             val buf = ByteArray(16384)
             while (true) {
@@ -70,25 +87,52 @@ class OfflineCatalog(private val context: Context) {
             }
             output.toByteArray()
         }
+
+    @Synchronized fun install(uri: Uri): String {
+        val bytes = boundedBytes(requireNotNull(context.contentResolver.openInputStream(uri)))
         val pack = decode(bytes, importing = true)
-        write(bytes)
+        write(file, bytes)
+        cached = pack
         return pack.title + " · " + pack.items.size
     }
 
-    private fun write(bytes: ByteArray) {
+    private fun write(target: AtomicFile, bytes: ByteArray) {
         require(bytes.size <= 12 * 1024 * 1024)
-        val out = file.startWrite()
+        val out = target.startWrite()
         try {
             out.write(bytes)
-            file.finishWrite(out)
+            target.finishWrite(out)
         } catch (e: Exception) {
-            file.failWrite(out)
+            target.failWrite(out)
             throw e
         }
     }
 
-    @Synchronized private fun read(): LocalPack = decode(file.readFully())
-    @Synchronized fun remove() = file.delete()
+    private fun fromBundle(): LocalPack {
+        val pack = decode(boundedBytes(requireNotNull(bundled).invoke()), importing = true)
+        if (!additions.baseFile.isFile) return pack
+        val saved = Json.decodeFromString<Map<String, String>>(additions.readFully().decodeToString())
+        // A later APK can supply an official reference or remove a plaque altogether.
+        return pack.copy(items = pack.items.map { p ->
+            val value = saved[p.key]
+            if (p.features.isEmpty() && !value.isNullOrEmpty() && value.length <= 12800 &&
+                PlaqueVision.valid(Base64.decode(value, Base64.NO_WRAP))) {
+                p.copy(features = value, personal = true)
+            } else p
+        })
+    }
+
+    @Synchronized private fun read(): LocalPack {
+        cached?.let { return it }
+        val pack = if (hasImport) decode(file.readFully()) else fromBundle()
+        cached = pack
+        return pack
+    }
+
+    @Synchronized fun remove() {
+        file.delete()
+        cached = null
+    }
 
     @Synchronized fun updateReference(item: LocalPlaque, sample: String?): LocalPlaque {
         val pack = read()
@@ -103,7 +147,13 @@ class OfflineCatalog(private val context: Context) {
             item.copy(features = sample, personal = true)
         }
         val changed = pack.copy(items = pack.items.map { if (it.key == item.key) updated else it })
-        write(Json.encodeToString(changed).encodeToByteArray())
+        if (hasImport) {
+            write(file, Json.encodeToString(changed).encodeToByteArray())
+        } else {
+            val saved = changed.items.filter { it.personal }.associate { it.key to it.features }
+            write(additions, Json.encodeToString(saved).encodeToByteArray())
+        }
+        cached = changed
         return updated
     }
 

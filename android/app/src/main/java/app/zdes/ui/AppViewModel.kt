@@ -78,7 +78,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val catalog = OfflineCatalog(app)
     private val settings = app.getSharedPreferences("offline", Context.MODE_PRIVATE)
-    var packTitle by mutableStateOf(settings.getString("pack", null))
+    val hasBundle = catalog.hasBundle
+    var imported by mutableStateOf(catalog.hasImport)
+        private set
+    var packTitle by mutableStateOf(
+        if (imported) settings.getString("pack", null) ?: "Каталог на телефоне" else catalog.defaultTitle
+    )
         private set
     var offline by mutableStateOf(settings.getBoolean("offline", true))
         private set
@@ -100,6 +105,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 packTitle = withContext(Dispatchers.IO) { catalog.install(uri) }
+                imported = true
                 settings.edit().putString("pack", packTitle).apply()
                 setLocalMode(true)
                 importMessage = "Каталог загружен. Для поиска по адресу выберите «Весь каталог»."
@@ -111,8 +117,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removePack() {
+        if (installing || !imported) return
         catalog.remove()
-        packTitle = null
+        imported = false
+        packTitle = catalog.defaultTitle
         importMessage = null
         settings.edit().clear().apply()
         setLocalMode(true)
@@ -160,7 +168,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     results.copy(sample = pending, message = "Выберите доску с последнего снимка") else results))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
+                replace(Screen.Failure("Не удалось прочитать каталог", "Проверьте каталог в настройках. Фото не отправлено."))
             }
         }
     }
@@ -198,7 +206,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
+                replace(Screen.Failure("Не удалось прочитать каталог", "Проверьте каталог в настройках. Фото не отправлено."))
                 return@launch
             }
             // The server is optional. A missing fix, a local match, or a gallery photo with

@@ -25,12 +25,16 @@ fun OfflineDialog(vm: AppViewModel, close: () -> Unit) {
         val remove = confirm == "remove"
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(if (remove) "Убрать каталог?" else "Заменить каталог?") },
-            text = { Text("Личные эталоны хранятся внутри каталога. При его удалении или успешной замене они исчезнут.") },
+            title = { Text(when {
+                remove && vm.hasBundle -> "Вернуть встроенный каталог?"
+                remove -> "Убрать каталог?"
+                else -> "Заменить каталог?"
+            }) },
+            text = { Text("Личные эталоны из загруженного файла исчезнут при его удалении или успешной замене.") },
             confirmButton = { TextButton(onClick = {
                 confirm = null
                 if (remove) vm.removePack() else picker.launch(arrayOf("*/*"))
-            }) { Text(if (remove) "Убрать" else "Выбрать файл") } },
+            }) { Text(if (remove && vm.hasBundle) "Вернуть" else if (remove) "Убрать" else "Выбрать файл") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Отмена") } },
         )
         return
@@ -50,13 +54,17 @@ fun OfflineDialog(vm: AppViewModel, close: () -> Unit) {
                 }
                 vm.importMessage?.let { Text(it) }
                 TextButton(onClick = {
-                    if (vm.packTitle == null) picker.launch(arrayOf("*/*")) else confirm = "replace"
+                    if (!vm.imported) picker.launch(arrayOf("*/*")) else confirm = "replace"
                 }, enabled = !vm.installing) {
-                    Text(if (vm.installing) "Проверяем…" else if (vm.packTitle != null)
-                        "Заменить каталог" else "Открыть JSON")
+                    Text(when {
+                        vm.installing -> "Проверяем…"
+                        vm.imported -> "Заменить каталог"
+                        vm.hasBundle -> "Открыть другой каталог"
+                        else -> "Открыть JSON"
+                    })
                 }
-                if (vm.packTitle != null) TextButton(onClick = { confirm = "remove" }, enabled = !vm.installing) {
-                    Text("Убрать локальную копию")
+                if (vm.imported) TextButton(onClick = { confirm = "remove" }, enabled = !vm.installing) {
+                    Text(if (vm.hasBundle) "Вернуть встроенный каталог" else "Убрать локальную копию")
                 }
                 HorizontalDivider()
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -115,7 +123,7 @@ fun OfflineCard(card: Screen.LocalCard, changeReference: () -> Unit, back: () ->
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(p.name)
                 Text(p.address)
-                if (!p.personal) Text("Сверьте надпись и адрес. На телефоне сохранятся только признаки изображения. При замене каталога они исчезнут.")
+                if (!p.personal) Text("Сверьте надпись и адрес. На телефоне сохранятся только признаки изображения. Они привязаны к текущему каталогу.")
             }
         },
         confirmButton = { TextButton(onClick = { confirm = false; changeReference() }) {

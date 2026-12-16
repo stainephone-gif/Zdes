@@ -8,3 +8,6 @@
 /captures
 .externalNativeBuild
 .cxx
+
+# Private offline packs are only supplied locally.
+/app/src/*/assets/zdes/

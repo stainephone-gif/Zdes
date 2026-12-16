@@ -95,6 +95,64 @@ class ImageUtilsTest {
         }
     }
 
+    @Test fun builtInFirstLaunchImportResetAndPersonalReference() {
+        val context = RuntimeEnvironment.getApplication()
+        val entry = LocalPlaque("city/1", "Доска", "Дом 1", "Текст", "Тест", 55.75, 37.63)
+        fun pack(item: LocalPlaque) = Json.encodeToString(LocalPack(1, "Город", listOf(item)))
+        var opens = 0
+        fun start() = OfflineCatalog(context) {
+            opens++
+            pack(entry).byteInputStream()
+        }
+        val catalog = start()
+        val file = File(context.cacheDir, "override.json")
+        val overlay = File(context.filesDir, "bundled-references.json")
+        try {
+            assertNotNull(catalog.defaultTitle)
+            assertFalse(catalog.hasImport)
+            assertEquals(0, opens)
+            runBlocking {
+                val frame = ImageUtils.prepare(jpeg(480, 640), 0)
+                val trial = catalog.find(frame, null)
+                assertEquals(entry, trial.hits.single().plaque)
+                assertEquals(entry, catalog.find(null, fix()).hits.single().plaque)
+                assertEquals(1, opens)
+                val saved = catalog.updateReference(entry, requireNotNull(trial.sample))
+                assertTrue(saved.personal)
+                assertFalse(catalog.hasImport)
+                assertEquals(saved, start().find(frame, null).match)
+
+                file.writeText(pack(entry.copy(key = "other")))
+                catalog.install(Uri.fromFile(file))
+                assertTrue(catalog.hasImport)
+                assertEquals("other", start().find(null, null).hits.single().plaque.key)
+                file.writeText("{}")
+                assertThrows(IllegalArgumentException::class.java) { catalog.install(Uri.fromFile(file)) }
+                assertEquals("other", catalog.find(null, null).hits.single().plaque.key)
+                catalog.remove()
+                assertEquals(saved, catalog.find(frame, null).match)
+                catalog.updateReference(saved, null)
+                assertEquals(entry, start().find(null, null).hits.single().plaque)
+                assertFalse(catalog.hasImport)
+            }
+        } finally {
+            catalog.remove()
+            overlay.delete()
+            file.delete()
+        }
+    }
+
+    @Test fun rejectUntrustedBundleAndSupportStandaloneBuild() {
+        val context = RuntimeEnvironment.getApplication()
+        assertNull(OfflineCatalog(context, null).defaultTitle)
+        val entry = LocalPlaque("a", "А", "Дом", "Текст", "Тест",
+            features = Base64.encodeToString(ByteArray(160), Base64.NO_WRAP), personal = true)
+        val fake = OfflineCatalog(context) {
+            Json.encodeToString(LocalPack(1, "Тест", listOf(entry))).byteInputStream()
+        }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { fake.find(null, null) } }
+    }
+
     private fun fix(lat: Double = 55.75, lon: Double = 37.63) = Location("test").apply {
         latitude = lat
         longitude = lon

@@ -35,3 +35,18 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+      - name: Prepare unsigned pilot for offline packaging
+        working-directory: android
+        run: |
+          bash ./gradlew --no-daemon :app:assemblePilot
+          mkdir -p build/pilot
+          cp app/build/outputs/apk/pilot/app-pilot-unsigned.apk build/pilot/
+          # Use the same Android signing library as the build plugin. Keys remain local.
+          version=$(sed -n 's/^agp = "\([^"]*\)"/\1/p' gradle/libs.versions.toml)
+          cp "$HOME"/.gradle/caches/modules-2/files-2.1/com.android.tools.build/apksig/"$version"/*/apksig-"$version".jar build/pilot/apksig.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zdes-pilot-unsigned
+          path: android/build/pilot/
+          if-no-files-found: error
+          retention-days: 3
