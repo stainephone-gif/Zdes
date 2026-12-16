@@ -44,6 +44,7 @@ import app.zdes.data.ImageUtils
 fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
     var offlineDialog by remember { mutableStateOf(false) }
     val offline = vm.offline
+    val fromScreen = vm.fromScreen
     if (offlineDialog) OfflineDialog(vm) { offlineDialog = false }
     var contribute by remember(offline) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
@@ -99,7 +100,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
         return
     }
 
-    var flashOn by remember { mutableStateOf(false) }
+    var flashOn by remember(fromScreen) { mutableStateOf(false) }
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -190,7 +191,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 .border(2.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
         )
         Text(
-            "Наведите на табличку целиком",
+            if (fromScreen) "Поместите доску в кадр без рамки монитора" else "Наведите на табличку целиком",
             color = Color.White,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium,
@@ -201,15 +202,30 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 .padding(horizontal = 32.dp),
         )
 
-        Text(
-            if (offline) "Поиск на телефоне · " + vm.packTitle.orEmpty()
-            else "Снимок отправляется на сервер и в GigaChat для чтения надписи",
-            color = Color.White, textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+        Column(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 110.dp)
-                .background(Color.Black.copy(alpha = 0.7f), MaterialTheme.shapes.small).padding(6.dp),
-        )
+                .background(Color.Black.copy(alpha = 0.75f), MaterialTheme.shapes.small)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (offline) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("С экрана", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = fromScreen, onCheckedChange = vm::setScreenMode,
+                        enabled = !busy && !vm.installing)
+                }
+            }
+            Text(
+                when {
+                    fromScreen -> "Без GPS · сравним с фотоэталонами всего каталога"
+                    offline -> "Поиск на телефоне · " + vm.packTitle.orEmpty()
+                    else -> "Снимок отправляется на сервер и в GigaChat для чтения надписи"
+                },
+                color = Color.White, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
+            )
+        }
 
         Row(
             Modifier
@@ -222,7 +238,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
             IconButton(onClick = { gallery.launch("image/*") }, enabled = !busy && !vm.installing) {
                 Icon(Icons.Default.PhotoLibrary, contentDescription = "Из галереи", tint = Color.White)
             }
-            IconButton(onClick = { flashOn = !flashOn }) {
+            IconButton(onClick = { flashOn = !flashOn }, enabled = !fromScreen && !busy) {
                 Icon(
                     if (flashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
                     contentDescription = if (flashOn) "Выключить фонарик" else "Включить фонарик",
@@ -240,24 +256,37 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                             ContextCompat.getMainExecutor(context),
                             object : ImageCapture.OnImageCapturedCallback() {
                                 override fun onCaptureSuccess(image: ImageProxy) {
-                                    val buffer = image.planes[0].buffer
-                                    val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
-                                    val rotation = image.imageInfo.rotationDegrees
-                                    image.close()
+                                    val frame = try {
+                                        val buffer = image.planes.first().buffer.duplicate()
+                                        buffer.rewind()
+                                        ByteArray(buffer.remaining()).also { buffer.get(it) } to image.imageInfo.rotationDegrees
+                                    } catch (e: RuntimeException) {
+                                        busy = false
+                                        android.widget.Toast.makeText(context,
+                                            "Камера не передала кадр. Выберите снимок из галереи.",
+                                            android.widget.Toast.LENGTH_LONG).show()
+                                        return
+                                    } finally {
+                                        image.close()
+                                    }
                                     scope.launch {
                                         val prepared = withContext(Dispatchers.Default) {
-                                            runCatching { ImageUtils.prepare(bytes, rotation) }.getOrNull()
+                                            runCatching { ImageUtils.prepare(frame.first, frame.second) }.getOrNull()
                                         }
                                         busy = false
                                         if (prepared != null) onPhoto(prepared, contribute, false)
                                         else android.widget.Toast.makeText(
-                                            context, "Попробуйте снять ещё раз", android.widget.Toast.LENGTH_SHORT,
+                                            context, "Не удалось обработать кадр камеры. Выберите фото из галереи.",
+                                            android.widget.Toast.LENGTH_LONG,
                                         ).show()
                                     }
                                 }
 
                                 override fun onError(exception: ImageCaptureException) {
                                     busy = false
+                                    android.widget.Toast.makeText(context,
+                                        "Ошибка камеры ${exception.imageCaptureError}. Откройте камеру заново или выберите фото из галереи.",
+                                        android.widget.Toast.LENGTH_LONG).show()
                                 }
                             },
                         )
@@ -267,7 +296,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 if (busy) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
             }
 
-            IconButton(onClick = onNearby) {
+            IconButton(onClick = onNearby, enabled = !busy && !vm.installing) {
                 Icon(Icons.Default.Place, contentDescription = "Таблички рядом", tint = Color.White)
             }
         }

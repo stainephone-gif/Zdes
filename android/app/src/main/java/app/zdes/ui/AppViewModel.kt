@@ -82,6 +82,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var offline by mutableStateOf(settings.getBoolean("offline", false))
         private set
+    var fromScreen by mutableStateOf(false)
+        private set
     var installing by mutableStateOf(false)
         private set
     var importMessage by mutableStateOf<String?>(null)
@@ -89,7 +91,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setLocalMode(value: Boolean) {
         offline = value && packTitle != null
+        fromScreen = false
         settings.edit().putBoolean("offline", offline).apply()
+    }
+
+    fun setScreenMode(value: Boolean) {
+        fromScreen = offline && value
     }
 
     fun importPack(uri: android.net.Uri) {
@@ -189,7 +196,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun recognize(photo: ByteArray, contribute: Boolean, gallery: Boolean) {
-        if (offline) return localSearch(photo, gallery)
+        if (offline) return localSearch(photo, gallery || fromScreen)
         push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
         loading = viewModelScope.launch {
             val location = if (gallery) null else DeviceLocation.last(getApplication(), refresh = contribute)
