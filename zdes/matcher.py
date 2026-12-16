@@ -90,9 +90,10 @@ def parse_inscription(text: str) -> Parsed:
     cleaned = without_years.translate(DIGIT_TO_LETTER).translate(LATIN_TO_CYR)
 
     words = [w for w in re.findall(r'[А-Я]{3,}', cleaned) if w not in STOPWORDS]
+    tokens = set(re.findall(r'[А-Я]+', upper))
     relation = next(
         (kind for kind, markers in RELATION_MARKERS.items()
-         if any(m in upper for m in markers)),
+         if tokens.intersection(markers)),
         None,
     )
     return Parsed(words=words, years=years, relation=relation)

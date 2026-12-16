@@ -193,7 +193,7 @@ class Report:
         return '\n'.join(lines)
 
 
-def _person_row(person: wikidata.Person) -> dict:
+def person_row(person: wikidata.Person) -> dict:
     return {
         'wikidata_id': person.wikidata_id,
         'full_name': person.full_name,
@@ -259,7 +259,12 @@ def run_import(conn, bbox, *, fetchers=None, search_limit=6) -> Report:
     for qid in used:
         person = persons.get(qid)
         if person:
-            person_ids[qid] = db.upsert(conn, 'person', 'wikidata_id', _person_row(person))
+            saved = conn.execute(
+                "SELECT id FROM person WHERE wikidata_id=? AND "
+                "(description_status IN ('verified','needs_review') OR "
+                "EXISTS (SELECT 1 FROM story WHERE person_id=person.id))", (qid,)).fetchone()
+            person_ids[qid] = (saved['id'] if saved else
+                               db.upsert(conn, 'person', 'wikidata_id', person_row(person)))
     report.persons = len(person_ids)
 
     # --- 4. Запись табличек ----------------------------------------------
@@ -275,7 +280,21 @@ def run_import(conn, bbox, *, fetchers=None, search_limit=6) -> Report:
 
         person_id = person_ids.get(qid) if qid else None
         residence = _residence_years(parsed)
+        # Повторный импорт не понижает статус и не меняет привязку опубликованной доски.
+        existing = conn.execute('SELECT * FROM plaque WHERE osm_id=?', (plaque.osm_id,)).fetchone()
+        if existing and existing['status'] != 'draft':
+            continue
+        if person_id and not existing:
+            # Совпадение OSM с пользовательской точкой требует проверки редактором.
+            if any(b['resolution'] == 'scan' and b['person_id'] == person_id
+                   for _, b in db.plaques_near(conn, plaque.lat, plaque.lon, 35)):
+                report.notes.append(f'  {plaque.osm_id}: рядом есть находка, сверить вручную')
+                continue
+        place_id = db.upsert(conn, 'place', 'osm_id', {
+            'osm_id': plaque.osm_id, 'lat': plaque.lat, 'lon': plaque.lon, 'address': plaque.address,
+        })
         plaque_id = db.upsert(conn, 'plaque', 'osm_id', {
+            'place_id': place_id,
             'osm_id': plaque.osm_id, 'person_id': person_id,
             'inscription': plaque.inscription, 'lat': plaque.lat, 'lon': plaque.lon,
             'relation_type': parsed.relation,
@@ -317,7 +336,7 @@ def run_import(conn, bbox, *, fetchers=None, search_limit=6) -> Report:
             'wikidata_id': work.wikidata_id, 'person_id': person_id,
             'title': work.title, 'work_type': work.work_type,
             'authorship': work.authorship, 'lat': work.lat, 'lon': work.lon,
-            'built_year': work.built_year, 'status': 'draft',
+            'built_year': work.built_year,
         })
         insert_relation(conn, {
             'from_type': 'person', 'from_id': person_id,
@@ -330,7 +349,11 @@ def run_import(conn, bbox, *, fetchers=None, search_limit=6) -> Report:
     # --- 6. Ссылки на внешние произведения -------------------------------
     for qid, person_id in person_ids.items():
         for link in content_links_for(persons[qid]):
-            db.upsert(conn, 'content_link', 'url', {'person_id': person_id, **link})
+            if not conn.execute('SELECT 1 FROM content_link WHERE person_id=? AND url=?',
+                                (person_id, link['url'])).fetchone():
+                conn.execute('INSERT INTO content_link (person_id, type, title, url, provider) '
+                             'VALUES (:person_id, :type, :title, :url, :provider)',
+                             dict(link, person_id=person_id))
             report.links += 1
 
     # --- 7. Вычисляемые связи --------------------------------------------
