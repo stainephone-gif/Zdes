@@ -1,7 +1,7 @@
 package app.zdes.ui
 
 import android.app.Application
-import android.provider.Settings
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.zdes.data.Api
@@ -14,9 +14,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+
+data class Bookmark(val personId: Int, val plaqueId: Int, val name: String) {
+    val key get() = "$personId/$plaqueId"
+}
 
 sealed interface Screen {
+    data object Collection : Screen
     data object Camera : Screen
     data class Processing(val stage: String) : Screen
     data class Candidates(val items: List<PlaqueBrief>) : Screen
@@ -34,14 +40,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     val current: Screen get() = _stack.value.last()
 
-    private val deviceId: String by lazy {
-        val raw = Settings.Secure.getString(
-            getApplication<Application>().contentResolver, Settings.Secure.ANDROID_ID,
-        ) ?: "unknown"
-        // Идентификатор устройства не должен быть привязан к личности (§11 ТЗ)
-        MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
-            .joinToString("") { "%02x".format(it) }.take(32)
+    private var loading: Job? = null
+    private val prefs = app.getSharedPreferences("finds", Context.MODE_PRIVATE)
+    private val _finds = MutableStateFlow(readFinds())
+    val finds = _finds.asStateFlow()
+
+    private fun readFinds() = prefs.all.mapNotNull { (key, value) ->
+        val parts = key.split('/')
+        val person = parts.firstOrNull()?.toIntOrNull() ?: return@mapNotNull null
+        val plaque = parts.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
+        Bookmark(person, plaque, value.toString())
+    }.sortedBy { it.name }
+
+    fun toggle(item: Bookmark) {
+        val editor = prefs.edit()
+        if (prefs.contains(item.key)) editor.remove(item.key)
+        else editor.putString(item.key, item.name)
+        editor.apply()
+        _finds.value = readFinds()
     }
+
+    fun collection() = push(Screen.Collection)
 
     private fun push(screen: Screen) {
         _stack.value = _stack.value + screen
@@ -53,61 +72,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun back(): Boolean {
         if (_stack.value.size <= 1) return false
+        loading?.cancel()
         _stack.value = _stack.value.dropLast(1)
         return true
     }
 
     fun toCamera() {
+        loading?.cancel()
         _stack.value = listOf(Screen.Camera)
     }
 
-    fun recognize(photo: ByteArray) {
-        push(Screen.Processing("Читаю табличку"))
-        viewModelScope.launch {
-            val location = DeviceLocation.last(getApplication())
+    fun recognize(photo: ByteArray, contribute: Boolean) {
+        push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
+        loading = viewModelScope.launch {
+            val location = DeviceLocation.last(getApplication(), refresh = contribute)
             runCatching {
                 withContext(Dispatchers.IO) {
-                    Api.recognize(photo, location?.latitude, location?.longitude, deviceId)
+                    Api.recognize(photo, location, contribute)
                 }
             }.onSuccess { response ->
                 when (response.status) {
                     "matched" -> {
                         val personId = response.candidates.firstOrNull()?.person?.id
                         if (personId == null) {
-                            replace(Screen.Failure("Не смог прочитать табличку", response.coverageNote))
+                            replace(Screen.Failure("Не удалось определить человека", response.coverageNote))
                         } else {
                             replace(Screen.Processing("Собираю материалы"))
-                            openPerson(personId, replaceCurrent = true)
+                            openPerson(personId, response.candidates.first().plaqueId, replaceCurrent = true)
                         }
                     }
                     "ambiguous" -> replace(Screen.Candidates(response.candidates))
                     else -> replace(
-                        Screen.Failure("Не смог прочитать табличку", response.coverageNote)
+                        Screen.Failure("Не удалось определить человека", response.coverageNote)
                     )
                 }
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 replace(Screen.Failure(error.message ?: "Сервер недоступен", null))
             }
         }
     }
 
-    fun openPerson(personId: Int, replaceCurrent: Boolean = false) {
+    fun openPerson(personId: Int, plaqueId: Int? = null, replaceCurrent: Boolean = false) {
         if (!replaceCurrent) push(Screen.Processing("Открываю"))
-        viewModelScope.launch {
+        loading = viewModelScope.launch {
             val location = DeviceLocation.last(getApplication())
             runCatching {
                 withContext(Dispatchers.IO) {
-                    Api.person(personId, location?.latitude, location?.longitude)
+                    Api.person(personId, location?.latitude, location?.longitude, plaqueId)
                 }
             }.onSuccess { replace(Screen.Person(it)) }
-                .onFailure { replace(Screen.Failure(it.message ?: "Не удалось открыть", null)) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    replace(Screen.Failure(it.message ?: "Не удалось открыть", null))
+                }
         }
     }
 
     fun openNearby() {
         push(Screen.Processing("Смотрю, что рядом"))
-        viewModelScope.launch {
-            val location = DeviceLocation.last(getApplication())
+        loading = viewModelScope.launch {
+            val location = DeviceLocation.last(getApplication(), refresh = true)
             if (location == null) {
                 replace(Screen.Failure("Нужен доступ к местоположению", null))
                 return@launch
@@ -117,7 +142,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     Api.nearby(location.latitude, location.longitude)
                 }
             }.onSuccess { replace(Screen.Nearby(it.items, it.coverageNote)) }
-                .onFailure { replace(Screen.Failure(it.message ?: "Сервер недоступен", null)) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    replace(Screen.Failure(it.message ?: "Сервер недоступен", null))
+                }
         }
     }
 }

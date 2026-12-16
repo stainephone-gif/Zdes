@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
 fun App(vm: AppViewModel = viewModel()) {
     val stack by vm.stack.collectAsState()
     val screen = stack.last()
+    val finds by vm.finds.collectAsState()
 
     BackHandler(enabled = stack.size > 1) { vm.back() }
 
@@ -41,30 +42,39 @@ fun App(vm: AppViewModel = viewModel()) {
         when (screen) {
             is Screen.Camera -> CameraScreen(
                 onPhoto = vm::recognize,
+                onCollection = vm::collection,
                 onNearby = vm::openNearby,
+            )
+
+            is Screen.Collection -> CollectionScreen(
+                items = finds,
+                onPick = { vm.openPerson(it.personId, it.plaqueId) },
+                onRemove = vm::toggle,
             )
 
             is Screen.Processing -> ProcessingScreen(screen.stage)
 
             is Screen.Candidates -> CandidatesScreen(
                 items = screen.items,
-                onPick = { vm.openPerson(it) },
+                onPick = { person, plaque -> vm.openPerson(person, plaque) },
                 onNone = { vm.toCamera() },
             )
 
             is Screen.Person -> PersonScreen(
                 card = screen.card,
+                finds = finds,
+                onToggle = vm::toggle,
                 onRelation = { relation ->
                     // Пока умеем переходить только по связям к людям;
                     // карточка места (S5) — следующий шаг.
-                    if (relation.toType == "person") vm.openPerson(relation.toId)
+                    if (relation.toType == "person") vm.openPerson(relation.toId, relation.plaqueId)
                 },
             )
 
             is Screen.Nearby -> NearbyScreen(
                 items = screen.items,
                 note = screen.note,
-                onPick = { vm.openPerson(it) },
+                onPick = { person, plaque -> vm.openPerson(person, plaque) },
             )
 
             is Screen.Failure -> FailureScreen(

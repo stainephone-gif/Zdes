@@ -1,6 +1,4 @@
--- Схема соответствует §8.3 ТЗ. SQLite выбран сознательно: на объёме
--- в несколько сотен записей PostGIS не нужен, а разворачивание где угодно
--- и хранение базы в git при команде из одного человека важнее.
+-- SQLite, совместимые расширения схемы описаны в docs/07-ADR-002-shared-cards.md.
 
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -123,4 +121,31 @@ CREATE TABLE IF NOT EXISTS recognition_event (
     candidates     TEXT,       -- JSON
     chosen_plaque_id INTEGER,
     outcome        TEXT        -- auto | chosen | manual | failed
+);
+
+-- Для старых записей plaque.person_id остаётся основным участником.
+-- Остальные участники групповой доски добавляются без копирования места.
+CREATE TABLE IF NOT EXISTS additional_subject (
+    plaque_id INTEGER NOT NULL REFERENCES plaque(id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES person(id),
+    PRIMARY KEY (plaque_id, person_id)
+);
+CREATE VIEW IF NOT EXISTS plaque_subject AS
+    SELECT id AS plaque_id, person_id FROM plaque WHERE person_id IS NOT NULL
+    UNION SELECT plaque_id, person_id FROM additional_subject;
+
+-- Один первый факт на персону. Биография и её статус остаются в person.
+CREATE TABLE IF NOT EXISTS story (
+    person_id INTEGER PRIMARY KEY REFERENCES person(id),
+    fact TEXT NOT NULL,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    model TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- Короткая аренда для нескольких процессов API на одном файле SQLite.
+CREATE TABLE IF NOT EXISTS generation_claim (
+    qid TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
 );

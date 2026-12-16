@@ -16,7 +16,12 @@ import app.zdes.data.PlaqueBrief
 import app.zdes.data.RelationItem
 
 @Composable
-fun PersonScreen(card: PersonCard, onRelation: (RelationItem) -> Unit) {
+fun PersonScreen(
+    card: PersonCard,
+    finds: List<Bookmark>,
+    onToggle: (Bookmark) -> Unit,
+    onRelation: (RelationItem) -> Unit,
+) {
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -33,12 +38,37 @@ fun PersonScreen(card: PersonCard, onRelation: (RelationItem) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        Spacer(Modifier.height(12.dp))
+        Text(
+            when (card.cardStatus) {
+                "demo" -> "Демонстрационная запись"
+                "ai_generated" -> "Текст создан ИИ · ожидает проверки"
+                "verified" -> "Текст проверен редактором"
+                "needs_review" -> "Текст на проверке"
+                else -> "Текст пока не проверен"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        card.fact?.let {
+            Spacer(Modifier.height(16.dp))
+            Text(it, style = MaterialTheme.typography.titleMedium)
+        }
         card.shortDescription?.let {
             Spacer(Modifier.height(20.dp))
             Text(it, style = MaterialTheme.typography.bodyLarge)
         }
 
-        card.plaques.firstOrNull()?.let { plaque -> RelationToHouse(plaque) }
+        card.plaques.firstOrNull()?.let { plaque ->
+            RelationToHouse(plaque)
+            val label = listOfNotNull(card.fullName, plaque.address ?: "Доска №${plaque.plaqueId}")
+                .joinToString(" · ")
+            val item = Bookmark(card.id, plaque.plaqueId, label)
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = { onToggle(item) }) {
+                Text(if (finds.any { it.key == item.key }) "Убрать из находок" else "Сохранить находку")
+            }
+        }
 
         if (card.contentLinks.isNotEmpty()) {
             SectionTitle("Читать · слушать · смотреть")
@@ -52,7 +82,7 @@ fun PersonScreen(card: PersonCard, onRelation: (RelationItem) -> Unit) {
         }
 
         if (card.works.isNotEmpty()) {
-            SectionTitle("Что он построил")
+            SectionTitle("Постройки")
             card.works.forEach { work ->
                 CardRow(
                     title = work.title,
@@ -69,7 +99,10 @@ fun PersonScreen(card: PersonCard, onRelation: (RelationItem) -> Unit) {
         if (relations.isNotEmpty()) {
             SectionTitle("Связи")
             relations.forEach { relation ->
-                CardRow(title = relation.caption, onClick = { onRelation(relation) })
+                CardRow(
+                    title = relation.caption,
+                    onClick = if (relation.toType == "person") ({ onRelation(relation) }) else null,
+                )
             }
         }
 
@@ -115,6 +148,10 @@ private fun RelationToHouse(plaque: PlaqueBrief) {
     ) {
         Column(Modifier.padding(14.dp)) {
             Text(verb, style = MaterialTheme.typography.titleMedium)
+            plaque.address?.let { Text(it) }
+            if (plaque.provisional) {
+                Text("Место и связь с домом пока не проверены", style = MaterialTheme.typography.bodyMedium)
+            }
             plaque.relationYears?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium)
             }

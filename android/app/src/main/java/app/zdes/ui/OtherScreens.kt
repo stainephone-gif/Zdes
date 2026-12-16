@@ -25,7 +25,7 @@ fun ProcessingScreen(stage: String) {
 }
 
 @Composable
-fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int) -> Unit, onNone: () -> Unit) {
+fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int, Int) -> Unit, onNone: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
     ) {
@@ -45,7 +45,7 @@ fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int) -> Unit, onNone: ()
                     person?.years,
                     item.distanceM?.let { "$it м отсюда" },
                 ).joinToString(" · ").ifEmpty { null },
-                onClick = { person?.id?.let(onPick) },
+                onClick = { person?.id?.let { onPick(it, item.plaqueId) } },
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -54,7 +54,7 @@ fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int) -> Unit, onNone: ()
 }
 
 @Composable
-fun NearbyScreen(items: List<PlaqueBrief>, note: String?, onPick: (Int) -> Unit) {
+fun NearbyScreen(items: List<PlaqueBrief>, note: String?, onPick: (Int, Int) -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
     ) {
@@ -74,7 +74,7 @@ fun NearbyScreen(items: List<PlaqueBrief>, note: String?, onPick: (Int) -> Unit)
                     item.distanceM?.let { "$it м" },
                     item.person?.occupation,
                 ).joinToString(" · ").ifEmpty { null },
-                onClick = { item.person?.id?.let(onPick) },
+                onClick = { item.person?.id?.let { onPick(it, item.plaqueId) } },
             )
         }
         Spacer(Modifier.height(40.dp))
@@ -114,6 +114,23 @@ fun FailureScreen(
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onNearby, modifier = Modifier.fillMaxWidth()) {
             Text("Таблички рядом")
+        }
+    }
+}
+
+@Composable
+fun CollectionScreen(items: List<Bookmark>, onPick: (Bookmark) -> Unit, onRemove: (Bookmark) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Text("Мои находки", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(16.dp))
+        if (items.isEmpty()) Text("Откройте карточку у доски и нажмите «Сохранить находку».")
+        items.forEach { item ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    CardRow(item.name, onClick = { onPick(item) })
+                }
+                TextButton(onClick = { onRemove(item) }) { Text("Убрать") }
+            }
         }
     }
 }

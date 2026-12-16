@@ -6,6 +6,7 @@
     python3 tools/seed_demo.py --db data/demo.sqlite3
 """
 import argparse
+from datetime import datetime, timezone
 import sys
 from pathlib import Path
 
@@ -50,16 +51,22 @@ WORKS = [
     wikidata.Work('Q1004', 'Q8047', 'Клуб имени Русакова', 'architect', 55.78889, 37.68194, 1929, 'клуб'),
 ]
 
+# Учебные тексты и точки. Их нельзя использовать в качестве полевой разметки.
 DESCRIPTIONS = {
-    'Q4085': 'Автор «Мастера и Маргариты», «Белой гвардии» и «Собачьего сердца». '
-             'В квартире 50 на Большой Садовой прожил три года — этот адрес стал '
-             '«нехорошей квартирой» романа.',
-    'Q5679': 'Инженер, придумавший гиперболоидные конструкции и сетчатые оболочки. '
-             'Его перекрытия держат крыши ГУМа, Пушкинского музея и Киевского вокзала.',
-    'Q7328': 'Композитор, автор «Ромео и Джульетты», «Пети и волка», семи симфоний. '
-             'Вернулся в СССР в 1936 году и последние годы жил в этом доме.',
-    'Q8047': 'Архитектор-авангардист. Собственный дом из двух врезанных друг в друга '
-             'цилиндров с шестигранными окнами построил себе сам в 1929 году.',
+    'Q4085': ('Квартира № 50 на Большой Садовой стала прообразом «нехорошей квартиры» '
+              'из «Мастера и Маргариты».',
+              'Михаил Булгаков написал «Белую гвардию» и «Собачье сердце». '
+              'В Москве он работал и как драматург.'),
+    'Q5679': ('Перекрытия Шухова можно увидеть в ГУМе и на Киевском вокзале.',
+              'Владимир Шухов проектировал сетчатые оболочки и гиперболоидные конструкции. '
+              'Одна из его самых известных работ — башня на Шаболовке.'),
+    'Q7328': ('В сказке «Петя и волк» каждому герою Прокофьев дал свой голос в оркестре.',
+              'Сергей Прокофьев написал семь симфоний и балет «Ромео и Джульетта». '
+              'В 1936 году композитор вернулся в СССР.'),
+    'Q8047': ('Дом, который Мельников спроектировал для себя, состоит из двух '
+              'врезанных друг в друга цилиндров.',
+              'Константин Мельников — архитектор авангарда. Среди его московских '
+              'построек — клуб имени Русакова.'),
 }
 
 
@@ -98,10 +105,20 @@ def main():
     report = importer.run_import(conn, (55.74, 37.57, 55.78, 37.62), fetchers=fetchers)
     print(report.render())
 
-    for qid, text in DESCRIPTIONS.items():
-        conn.execute("UPDATE person SET short_description = ?, description_status = 'verified' "
-                     'WHERE wikidata_id = ?', (text, qid))
+    for qid, (fact, text) in DESCRIPTIONS.items():
+        person_id = conn.execute('SELECT id FROM person WHERE wikidata_id=?', (qid,)).fetchone()[0]
+        conn.execute("UPDATE person SET short_description=?, description_status='demo' WHERE id=?",
+                     (text, person_id))
+        now = datetime.now(timezone.utc).isoformat()
+        source_id = conn.execute(
+            "INSERT INTO source (entity_type, entity_id, url, title, license, retrieved_at) "
+            "VALUES ('person', ?, ?, 'Википедия', 'CC BY-SA', ?)",
+            (person_id, PEOPLE[qid].article_url, now)).lastrowid
+        conn.execute('INSERT INTO story (person_id, fact, source_id, model, created_at) '
+                     "VALUES (?, ?, ?, 'demo', ?)", (person_id, fact, source_id, now))
     if not args.keep_draft:
+        # Демо-точки не являются записями OpenStreetMap.
+        conn.execute("DELETE FROM source WHERE entity_type='plaque' AND url LIKE '%/demo/%'")
         conn.execute("UPDATE plaque SET status = 'published' WHERE person_id IS NOT NULL")
         conn.execute("UPDATE work SET status = 'published'")
         conn.execute("UPDATE relation SET status = 'published'")

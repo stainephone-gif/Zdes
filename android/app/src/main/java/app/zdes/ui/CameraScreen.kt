@@ -21,6 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Bookmark
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -35,7 +39,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.zdes.data.ImageUtils
 
 @Composable
-fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
+fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
+    var contribute by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -54,6 +61,7 @@ fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
             permissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.CAMERA,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
                     Manifest.permission.ACCESS_FINE_LOCATION,
                 )
             )
@@ -61,7 +69,7 @@ fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
     }
 
     if (!hasCamera) {
-        PermissionExplainer { permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA)) }
+        PermissionExplainer(onCollection) { permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA)) }
         return
     }
 
@@ -100,6 +108,45 @@ fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
             },
         )
 
+        Row(
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onCollection, enabled = !busy) {
+                Icon(Icons.Default.Bookmark, contentDescription = null, tint = Color.White)
+                Text("Мои находки", color = Color.White)
+            }
+            TextButton(
+                enabled = !busy,
+                onClick = { if (contribute) contribute = false else confirm = true },
+            ) {
+                Text(if (contribute) "Добавление включено" else "Добавить доску", color = Color.White)
+            }
+        }
+        if (confirm) {
+            AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text("Добавить новую доску?") },
+                text = { Text("Если доски нет в базе, сервис попробует найти человека в открытых источниках. " +
+                    "Имя, история и примерное место съёмки станут доступны другим. " +
+                    "Нужна точная геопозиция. Разрешение действует для следующего снимка.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        contribute = true
+                        confirm = false
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+                            != PackageManager.PERMISSION_GRANTED) {
+                            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA,
+                                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                        }
+                    }) { Text("Разрешить") }
+                },
+                dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
+            )
+        }
+
         // Рамка-подсказка: помогает выровнять кадр по табличке (FR-2.2)
         Box(
             Modifier
@@ -124,7 +171,7 @@ fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = 40.dp),
+                .navigationBarsPadding().padding(bottom = 24.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -150,8 +197,16 @@ fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
                                     val bytes = ByteArray(buffer.remaining()).also { buffer.get(it) }
                                     val rotation = image.imageInfo.rotationDegrees
                                     image.close()
-                                    busy = false
-                                    onPhoto(ImageUtils.prepare(bytes, rotation))
+                                    scope.launch {
+                                        val prepared = withContext(Dispatchers.Default) {
+                                            runCatching { ImageUtils.prepare(bytes, rotation) }.getOrNull()
+                                        }
+                                        busy = false
+                                        if (prepared != null) onPhoto(prepared, contribute)
+                                        else android.widget.Toast.makeText(
+                                            context, "Попробуйте снять ещё раз", android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
                                 }
 
                                 override fun onError(exception: ImageCaptureException) {
@@ -173,7 +228,7 @@ fun CameraScreen(onPhoto: (ByteArray) -> Unit, onNearby: () -> Unit) {
 }
 
 @Composable
-private fun PermissionExplainer(onRequest: () -> Unit) {
+private fun PermissionExplainer(onCollection: () -> Unit, onRequest: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
@@ -186,11 +241,12 @@ private fun PermissionExplainer(onRequest: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text(
             "Приложение узнаёт человека по фотографии таблички. Без камеры остаётся " +
-                "только список табличек рядом.",
+                "список ваших находок.",
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onRequest) { Text("Разрешить") }
+        TextButton(onClick = onCollection) { Text("Мои находки") }
     }
 }
