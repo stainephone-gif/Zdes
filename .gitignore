@@ -38,6 +38,7 @@ photos/
 bench_results.csv
 ground_truth.csv
 /data/
+/upload/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

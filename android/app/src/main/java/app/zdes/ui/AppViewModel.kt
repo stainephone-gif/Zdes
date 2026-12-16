@@ -31,7 +31,9 @@ sealed interface Screen {
     data object Collection : Screen
     data object Camera : Screen
     data class LocalList(val data: LocalResults) : Screen
-    data class LocalCard(val plaque: LocalPlaque) : Screen
+    data class LocalCard(
+        val plaque: LocalPlaque, val sample: String?, val busy: Boolean = false, val note: String? = null,
+    ) : Screen
     data class Processing(val stage: String) : Screen
     data class Candidates(val items: List<PlaqueBrief>, val gallery: Boolean) : Screen
     data class Person(val card: PersonCard) : Screen
@@ -78,15 +80,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = app.getSharedPreferences("offline", Context.MODE_PRIVATE)
     var packTitle by mutableStateOf(settings.getString("pack", null))
         private set
-    var offline by mutableStateOf(settings.getBoolean("offline", false))
+    var offline by mutableStateOf(settings.getBoolean("offline", true))
         private set
+    var locationPrompted = false
     var installing by mutableStateOf(false)
         private set
     var importMessage by mutableStateOf<String?>(null)
         private set
 
     fun setLocalMode(value: Boolean) {
-        offline = value && packTitle != null
+        offline = value
         settings.edit().putBoolean("offline", offline).apply()
     }
 
@@ -99,7 +102,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 packTitle = withContext(Dispatchers.IO) { catalog.install(uri) }
                 settings.edit().putString("pack", packTitle).apply()
                 setLocalMode(true)
-                importMessage = "Готово. Для проверки выберите снимок из галереи."
+                importMessage = "Каталог загружен. Для поиска по адресу выберите «Весь каталог»."
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 importMessage = "Не удалось загрузить каталог. Проверьте формат и размер до 12 МБ."
@@ -112,20 +115,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         packTitle = null
         importMessage = null
         settings.edit().clear().apply()
-        setLocalMode(false)
+        setLocalMode(true)
     }
 
-    fun localDetail(item: LocalPlaque) = push(Screen.LocalCard(item))
+    fun localDetail(item: LocalPlaque) {
+        val list = current as? Screen.LocalList ?: return
+        push(Screen.LocalCard(item, list.data.sample))
+    }
 
-    fun localSearch(photo: ByteArray?, ignoreLocation: Boolean) {
+    fun changeReference() {
+        val card = current as? Screen.LocalCard ?: return
+        val list = _stack.value.dropLast(1).lastOrNull() as? Screen.LocalList ?: return
+        if (card.busy || (!card.plaque.personal && card.sample == null)) return
+        val sample = if (card.plaque.personal) null else card.sample
+        replace(card.copy(busy = true, note = null))
+        loading = viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { catalog.updateReference(card.plaque, sample) }
+                val hits = list.data.hits.map {
+                    if (it.plaque.key == updated.key) it.copy(plaque = updated, score = 0) else it
+                }
+                val message = if (updated.personal) "Эталон сохранён на телефоне" else "Личный эталон удалён"
+                // Consume the sample, so returning to the list cannot assign it to another plaque.
+                _stack.value = _stack.value.dropLast(2) + listOf(
+                    Screen.LocalList(LocalResults(hits, "Досок в списке · ${hits.size}")),
+                    Screen.LocalCard(updated, null, note = message),
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                replace(card.copy(note = "Не удалось изменить эталон. Проверьте, нет ли повтора и свободно ли место. Лимит каталога 12 МБ."))
+            }
+        }
+    }
+
+    fun localSearch(ignoreLocation: Boolean) {
+        val pending = (current as? Screen.LocalList)?.data?.sample
         if (current !is Screen.LocalList) push(Screen.Processing("Ищу на телефоне"))
         else replace(Screen.Processing("Ищу на телефоне"))
         loading = viewModelScope.launch {
             try {
                 val loc = if (ignoreLocation) null else DeviceLocation.last(getApplication(), refresh = true)
-                val results = withContext(Dispatchers.IO) { catalog.find(photo, loc) }
-                replace(Screen.LocalList(results))
-                results.match?.let { localDetail(it) }
+                val results = withContext(Dispatchers.IO) { catalog.find(null, loc) }
+                replace(Screen.LocalList(if (pending != null && ignoreLocation)
+                    results.copy(sample = pending, message = "Выберите доску с последнего снимка") else results))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
@@ -144,6 +176,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun back(): Boolean {
+        if ((current as? Screen.LocalCard)?.busy == true) return true
         if (_stack.value.size <= 1) return false
         loading?.cancel()
         _stack.value = _stack.value.dropLast(1)
@@ -156,13 +189,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun recognize(photo: ByteArray, contribute: Boolean, gallery: Boolean) {
-        if (offline) return localSearch(photo, gallery)
-        push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
+        push(Screen.Processing("Ищу доску"))
         loading = viewModelScope.launch {
-            val location = if (gallery) null else DeviceLocation.last(getApplication(), refresh = contribute)
+            val location = if (gallery) null else DeviceLocation.forCapture(getApplication())
+            val local = try {
+                if (packTitle == null) null else withContext(Dispatchers.Default) {
+                    catalog.find(photo, location)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
+                return@launch
+            }
+            // The server is optional. A missing fix, a local match, or a gallery photo with
+            // a catalog never leads to an upload. The device location is never saved as a result.
+            if (offline || local?.match != null || (gallery && local != null) ||
+                (!gallery && location == null)) {
+                if (local == null) {
+                    replace(Screen.Failure("Нужен каталог на телефоне",
+                        "Откройте «Каталог» и выберите файл JSON. Фото не отправлено."))
+                } else {
+                    replace(Screen.LocalList(local))
+                    local.match?.let { localDetail(it) }
+                }
+                return@launch
+            }
+            val add = contribute && !gallery && location != null && location.accuracy <= 30f
+            replace(Screen.Processing(if (add) "Читаю доску и ищу источники" else "Читаю доску на сервере"))
             runCatching {
                 withContext(Dispatchers.IO) {
-                    Api.recognize(photo, location, contribute && !gallery)
+                    Api.recognize(photo, location, add)
                 }
             }.onSuccess { response ->
                 val first = response.candidates.firstOrNull()
@@ -173,6 +229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         openPerson(personId, first.plaqueId, replaceCurrent = true, gallery = gallery)
                     }
                     response.status == "ambiguous" -> replace(Screen.Candidates(response.candidates, gallery))
+                    local != null -> replace(Screen.LocalList(local))
                     else -> replace(
                         Screen.Failure(
                             "Нет уверенного совпадения",
@@ -186,7 +243,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                replace(Screen.Failure(error.message ?: "Сервер недоступен", null))
+                if (local != null) replace(Screen.LocalList(local.copy(message =
+                    "Сервер недоступен. " + local.message)))
+                else replace(Screen.Failure(error.message ?: "Сервер недоступен", null))
             }
         }
     }
@@ -212,7 +271,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openNearby() {
-        if (offline) return localSearch(null, false)
+        if (offline) return localSearch(false)
         push(Screen.Processing("Смотрю, что рядом"))
         loading = viewModelScope.launch {
             val location = DeviceLocation.last(getApplication(), refresh = true)

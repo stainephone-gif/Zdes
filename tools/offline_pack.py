@@ -1,8 +1,10 @@
 """Build a private Android pack from editorial records, a Moscow export or the shared DB."""
 import argparse
+import base64
 import csv
 import io
 import json
+import re
 import sqlite3
 import struct
 import subprocess
@@ -16,6 +18,38 @@ ROOT = Path(__file__).resolve().parents[1]
 VISION = ROOT / 'android/app/src/main/java/app/zdes/data/PlaqueVision.java'
 REFERENCE = ROOT / 'tools/ReferenceFeatures.java'
 MOS = 'https://data.mos.ru/opendata/2801'
+
+
+def city_text(props):
+    """Keep the inscription distinct from registry notes. Photo contains IDs, not image bytes."""
+    parts = []
+    text = (props.get('Text') or '').strip()
+    if text:
+        parts.append('Надпись по данным города\n' + text)
+    details = []
+    material = props.get('Material')
+    if isinstance(material, list):
+        material = ', '.join(material)
+    if props.get('Details'):
+        details.append(props['Details'].strip())
+    if material:
+        details.append('Материал — ' + material.strip())
+    # Some dates only have year precision in the registry.
+    date = re.fullmatch(r'(?:\d{2}\.\d{2}\.)?(\d{4})', props.get('InstallationDate') or '')
+    if date:
+        details.append('Год установки — ' + date[1])
+    if props.get('InstallationComment'):
+        details.append(props['InstallationComment'].strip())
+    authors = props.get('Authors')
+    if isinstance(authors, list):
+        for author in authors:
+            if isinstance(author, dict) and author.get('AuthorsName') and author.get('Profession'):
+                details.append(author['Profession'].capitalize() + ' — ' + author['AuthorsName'])
+    if details:
+        parts.append('О доске\n' + '\n'.join(details))
+    if props.get('LocationInfo'):
+        parts.append('О месте\n' + props['LocationInfo'].strip())
+    return '\n\n'.join(parts)
 
 
 def city_rows(path):
@@ -51,8 +85,49 @@ def city_rows(path):
             if not point or not record['global_id'] or not props.get('Name'):
                 continue
             yield dict(key='mos/'+str(record['global_id']), name=props['Name'],
-                       address=props.get('Location') or 'Москва', text=props.get('Text') or '',
-                       source='Портал открытых данных Москвы · '+MOS, lat=point[0], lon=point[1])
+                       address=props.get('Location') or 'Москва', text=city_text(props),
+                       source=f"Портал открытых данных Москвы · запись {record['global_id']}\n{MOS}",
+                       lat=point[0], lon=point[1])
+
+
+def combine(city, overlay, links):
+    """Only an explicit, reviewed key pair may replace a city record. Null keeps an extra."""
+    if overlay.get('version') != 1 or not isinstance(overlay.get('items'), list):
+        raise ValueError('Нужен каталог версии 1')
+    items = overlay['items']
+    if not isinstance(links, dict) or set(links) != {r['key'] for r in items} or len(links) != len(items):
+        raise ValueError('Для каждой локальной доски укажите ровно одно решение')
+    by_key = {r['key']: r for r in city}
+    if len(by_key) != len(city) or not city:
+        raise ValueError('Проверьте городские идентификаторы и число записей')
+    extras, used = [], set()
+    for item in items:
+        target = links[item['key']]
+        if target is None:
+            extras.append(item)
+            continue
+        if not isinstance(target, str) or target not in by_key or target in used:
+            raise ValueError('Нет однозначной городской записи для ' + item['key'])
+        used.add(target)
+        record = by_key[target]
+        merged = dict(record, name=item['name'], source=record['source'] + '\n' + item['source'],
+                      text='\n\n'.join(filter(None, (item['text'], record['text']))))
+        if item.get('features'):
+            merged['features'] = item['features']
+        by_key[target] = merged
+    return list(by_key.values()) + extras
+
+
+def checked_features(encoded):
+    """Match PlaqueVision.valid, including signed big-endian coordinates."""
+    if not isinstance(encoded, str) or not 216 <= len(encoded) <= 12800:
+        raise ValueError('Проверьте размер эталона')
+    raw = base64.b64decode(encoded, validate=True)
+    if not 160 <= len(raw) <= 9600 or len(raw) % 20 or any(
+            not (0 <= x <= 1000 and 0 <= y <= 1000)
+            for x, y in struct.iter_unpack('>hh16x', raw)):
+        raise ValueError('Некорректный эталон')
+    return encoded
 
 
 def published(path):
@@ -119,6 +194,10 @@ def build(rows, title, photos=None):
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 raise ValueError('Некорректные координаты')
             item.update(lat=lat, lon=lon)
+        if row.get('features'):
+            if row.get('photo'):
+                raise ValueError('Укажите только один эталон')
+            item['features'] = checked_features(row['features'])
         if row.get('photo'):
             if not photos:
                 raise ValueError('Укажите --photos')
@@ -130,9 +209,7 @@ def build(rows, title, photos=None):
         items.append(item)
     if files:
         for item, feature in zip(references, describe(files), strict=True):
-            if not 216 <= len(feature) <= 12800:
-                raise ValueError('Недостаточно деталей в эталоне '+item['key'])
-            item['features'] = feature
+            item['features'] = checked_features(feature)
     payload = json.dumps(dict(version=1, title=title, items=items),
                          ensure_ascii=False, separators=(',', ':')).encode()
     if len(payload) > 12*1024*1024:
@@ -147,11 +224,17 @@ if __name__ == '__main__':
     source.add_argument('--city', type=Path, help='Moscow CSV, GeoJSON or JSON')
     source.add_argument('--db', type=Path, help='Existing Zdes database (read-only)')
     parser.add_argument('--photos', type=Path)
+    parser.add_argument('--overlay', type=Path, help='Private v1 pack to combine with --city')
+    parser.add_argument('--links', type=Path, help='Reviewed mapping from overlay keys to city keys or null')
     parser.add_argument('--title', required=True)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
+    if (args.overlay or args.links) and not (args.city and args.overlay and args.links):
+        parser.error('Укажите --city, --overlay и --links вместе')
     if args.city:
         rows = list(city_rows(args.city))
+        if args.overlay:
+            rows = combine(rows, json.loads(args.overlay.read_bytes()), json.loads(args.links.read_bytes()))
     elif args.db:
         rows = list(published(args.db))
     else:
@@ -160,4 +243,5 @@ if __name__ == '__main__':
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('xb') as out:
         out.write(data)
-    print(len(rows), 'записей,', sum(bool(r.get('photo')) for r in rows), 'эталонов,', len(data), 'байт')
+    print(len(rows), 'записей,', sum(bool(r.get('photo') or r.get('features')) for r in rows),
+          'эталонов,', len(data), 'байт')

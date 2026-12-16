@@ -13,8 +13,8 @@ android {
         applicationId = "app.zdes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 7
+        versionName = "0.6"
 
         // Адрес бэкенда. На эмуляторе 10.0.2.2 — это localhost машины-хоста.
         // Для телефона в той же сети подставьте IP компьютера: http://192.168.x.x:8000
@@ -23,6 +23,8 @@ android {
 
     buildTypes {
         debug {
+            // CI debug signing keys are temporary. Keep the original pilot and its personal references.
+            applicationIdSuffix = ".pilot06"
             isMinifyEnabled = false
         }
         release {
@@ -36,6 +38,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -65,4 +68,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coil.compose)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

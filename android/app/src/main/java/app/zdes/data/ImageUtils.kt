@@ -6,6 +6,14 @@ import android.graphics.Matrix
 import java.io.ByteArrayOutputStream
 
 object ImageUtils {
+    // BitmapFactory treats 0 as 1 during decoding. Arithmetic here needs a positive divisor.
+    internal fun decodeSample(longSide: Int): Int {
+        require(longSide in 1..40000)
+        var sample = 1
+        while (longSide > 3200 * sample) sample *= 2
+        return sample
+    }
+
     fun fromGallery(context: android.content.Context, uri: android.net.Uri): ByteArray {
         val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
             val buffer = ByteArray(8192)
@@ -34,9 +42,9 @@ object ImageUtils {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val size = maxOf(bounds.outWidth, bounds.outHeight)
-        require(size in 1..40000 && bounds.outWidth > 0 && bounds.outHeight > 0)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0)
         val options = BitmapFactory.Options().apply {
-            while (size / inSampleSize > 3200) inSampleSize *= 2
+            inSampleSize = decodeSample(size)
         }
         val src = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
         val scale = minOf(1f, 1600f / maxOf(src.width, src.height))
