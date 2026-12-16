@@ -6,10 +6,35 @@ import android.graphics.Matrix
 import java.io.ByteArrayOutputStream
 
 object ImageUtils {
+    fun fromGallery(context: android.content.Context, uri: android.net.Uri): ByteArray {
+        val bytes = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+            val buffer = ByteArray(8192)
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val count = input.read(buffer)
+                if (count <= 0) break
+                require(out.size() + count <= 16 * 1024 * 1024)
+                out.write(buffer, 0, count)
+            }
+            out.toByteArray()
+        }
+        val rotation = runCatching {
+            val exif = android.media.ExifInterface(bytes.inputStream())
+            when (exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                3 -> 180
+                6 -> 90
+                8 -> 270
+                else -> 0
+            }
+        }.getOrDefault(0)
+        return prepare(bytes, rotation)
+    }
+
     fun prepare(bytes: ByteArray, rotation: Int): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val size = maxOf(bounds.outWidth, bounds.outHeight)
+        require(size in 1..40000 && bounds.outWidth > 0 && bounds.outHeight > 0)
         val options = BitmapFactory.Options().apply {
             while (size / inSampleSize > 3200) inSampleSize *= 2
         }

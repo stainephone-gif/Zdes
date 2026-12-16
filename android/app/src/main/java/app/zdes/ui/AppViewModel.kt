@@ -1,6 +1,12 @@
 package app.zdes.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import app.zdes.data.LocalPlaque
+import app.zdes.data.LocalResults
+import app.zdes.data.OfflineCatalog
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,8 +30,10 @@ data class Bookmark(val personId: Int, val plaqueId: Int, val name: String) {
 sealed interface Screen {
     data object Collection : Screen
     data object Camera : Screen
+    data class LocalList(val data: LocalResults) : Screen
+    data class LocalCard(val plaque: LocalPlaque) : Screen
     data class Processing(val stage: String) : Screen
-    data class Candidates(val items: List<PlaqueBrief>) : Screen
+    data class Candidates(val items: List<PlaqueBrief>, val gallery: Boolean) : Screen
     data class Person(val card: PersonCard) : Screen
     data class Nearby(val items: List<PlaqueBrief>, val note: String?) : Screen
     data class Failure(val message: String, val note: String?) : Screen
@@ -39,6 +47,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack: StateFlow<List<Screen>> = _stack.asStateFlow()
 
     val current: Screen get() = _stack.value.last()
+
+    init {
+        app.getSharedPreferences("server", Context.MODE_PRIVATE).getString("url", null)?.let {
+            Api.configure(it)
+        }
+    }
 
     private var loading: Job? = null
     private val prefs = app.getSharedPreferences("finds", Context.MODE_PRIVATE)
@@ -58,6 +72,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         else editor.putString(item.key, item.name)
         editor.apply()
         _finds.value = readFinds()
+    }
+
+    private val catalog = OfflineCatalog(app)
+    private val settings = app.getSharedPreferences("offline", Context.MODE_PRIVATE)
+    var packTitle by mutableStateOf(settings.getString("pack", null))
+        private set
+    var offline by mutableStateOf(settings.getBoolean("offline", false))
+        private set
+    var installing by mutableStateOf(false)
+        private set
+    var importMessage by mutableStateOf<String?>(null)
+        private set
+
+    fun setLocalMode(value: Boolean) {
+        offline = value && packTitle != null
+        settings.edit().putBoolean("offline", offline).apply()
+    }
+
+    fun importPack(uri: android.net.Uri) {
+        if (installing) return
+        installing = true
+        importMessage = null
+        viewModelScope.launch {
+            try {
+                packTitle = withContext(Dispatchers.IO) { catalog.install(uri) }
+                settings.edit().putString("pack", packTitle).apply()
+                setLocalMode(true)
+                importMessage = "Готово. Для проверки выберите снимок из галереи."
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                importMessage = "Не удалось загрузить каталог. Проверьте формат и размер до 12 МБ."
+            } finally { installing = false }
+        }
+    }
+
+    fun removePack() {
+        catalog.remove()
+        packTitle = null
+        importMessage = null
+        settings.edit().clear().apply()
+        setLocalMode(false)
+    }
+
+    fun localDetail(item: LocalPlaque) = push(Screen.LocalCard(item))
+
+    fun localSearch(photo: ByteArray?, ignoreLocation: Boolean) {
+        if (current !is Screen.LocalList) push(Screen.Processing("Ищу на телефоне"))
+        else replace(Screen.Processing("Ищу на телефоне"))
+        loading = viewModelScope.launch {
+            try {
+                val loc = if (ignoreLocation) null else DeviceLocation.last(getApplication(), refresh = true)
+                val results = withContext(Dispatchers.IO) { catalog.find(photo, loc) }
+                replace(Screen.LocalList(results))
+                results.match?.let { localDetail(it) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
+            }
+        }
     }
 
     fun collection() = push(Screen.Collection)
@@ -82,28 +155,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _stack.value = listOf(Screen.Camera)
     }
 
-    fun recognize(photo: ByteArray, contribute: Boolean) {
+    fun recognize(photo: ByteArray, contribute: Boolean, gallery: Boolean) {
+        if (offline) return localSearch(photo, gallery)
         push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
         loading = viewModelScope.launch {
-            val location = DeviceLocation.last(getApplication(), refresh = contribute)
+            val location = if (gallery) null else DeviceLocation.last(getApplication(), refresh = contribute)
             runCatching {
                 withContext(Dispatchers.IO) {
-                    Api.recognize(photo, location, contribute)
+                    Api.recognize(photo, location, contribute && !gallery)
                 }
             }.onSuccess { response ->
-                when (response.status) {
-                    "matched" -> {
-                        val personId = response.candidates.firstOrNull()?.person?.id
-                        if (personId == null) {
-                            replace(Screen.Failure("Не удалось определить человека", response.coverageNote))
-                        } else {
-                            replace(Screen.Processing("Собираю материалы"))
-                            openPerson(personId, response.candidates.first().plaqueId, replaceCurrent = true)
-                        }
+                val first = response.candidates.firstOrNull()
+                val personId = first?.person?.id
+                when {
+                    response.status == "matched" && first != null && personId != null -> {
+                        replace(Screen.Processing("Собираю материалы"))
+                        openPerson(personId, first.plaqueId, replaceCurrent = true, gallery = gallery)
                     }
-                    "ambiguous" -> replace(Screen.Candidates(response.candidates))
+                    response.status == "ambiguous" -> replace(Screen.Candidates(response.candidates, gallery))
                     else -> replace(
-                        Screen.Failure("Не удалось определить человека", response.coverageNote)
+                        Screen.Failure(
+                            "Нет уверенного совпадения",
+                            listOfNotNull(
+                                response.ocrText?.takeIf { it.isNotBlank() }?.take(350),
+                                if (gallery) "Фото из галереи можно искать в каталоге. " +
+                                    "Чтобы добавить место, сфотографируйте доску на месте." else response.coverageNote,
+                            ).joinToString("\n\n"),
+                        )
                     )
                 }
             }.onFailure { error ->
@@ -113,10 +191,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openPerson(personId: Int, plaqueId: Int? = null, replaceCurrent: Boolean = false) {
+    fun openPerson(personId: Int, plaqueId: Int? = null, replaceCurrent: Boolean = false, gallery: Boolean = false) {
+        if (offline) {
+            push(Screen.Failure("Сетевая карточка", "Для этой закладки нужен сервер. Выберите доску в каталоге на телефоне."))
+            return
+        }
         if (!replaceCurrent) push(Screen.Processing("Открываю"))
         loading = viewModelScope.launch {
-            val location = DeviceLocation.last(getApplication())
+            val location = if (gallery) null else DeviceLocation.last(getApplication())
             runCatching {
                 withContext(Dispatchers.IO) {
                     Api.person(personId, location?.latitude, location?.longitude, plaqueId)
@@ -130,6 +212,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openNearby() {
+        if (offline) return localSearch(null, false)
         push(Screen.Processing("Смотрю, что рядом"))
         loading = viewModelScope.launch {
             val location = DeviceLocation.last(getApplication(), refresh = true)

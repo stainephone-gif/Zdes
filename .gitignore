@@ -41,3 +41,10 @@ ground_truth.csv
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+.env
+.env.*
+!.env.example
+library-read-*/
+
+Zdes_*.json
+Zdes_*photos.csv

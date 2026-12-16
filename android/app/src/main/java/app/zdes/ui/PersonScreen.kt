@@ -70,6 +70,14 @@ fun PersonScreen(
             }
         }
 
+        if (card.canAsk) {
+            card.plaques.firstOrNull()?.let { plaque ->
+                androidx.compose.runtime.key(card.id, plaque.plaqueId) {
+                    AskSection(card.id, plaque.plaqueId)
+                }
+            }
+        }
+
         if (card.contentLinks.isNotEmpty()) {
             SectionTitle("Читать · слушать · смотреть")
             card.contentLinks.forEach { link ->
@@ -135,8 +143,11 @@ fun PersonScreen(
 @Composable
 private fun RelationToHouse(plaque: PlaqueBrief) {
     val verb = when (plaque.relationType) {
-        "lived" -> "Жил в этом доме"
-        "worked" -> "Работал здесь"
+        "lived" -> "Место жительства"
+        "lived_worked" -> "Место жительства и работы"
+        "studied" -> "Место учёбы"
+        "last_address" -> "Последний адрес"
+        "worked" -> "Место работы"
         "born" -> "Здесь родился"
         "died" -> "Здесь умер"
         else -> "Связан с этим домом"

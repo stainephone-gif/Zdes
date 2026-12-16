@@ -21,7 +21,7 @@ def _by_name(c, name):
             if research.name_key(p['full_name']) == key]
 
 
-def _attach(c, person_id, lat, lon, relation):
+def _attach(c, person_id, lat, lon, relation, period=None):
     # Здесь уже взята блокировка записи. Даже при одновременных снимках
     # с небольшим сдвигом GPS ближайшая запись будет видна второму запросу.
     for _, row in db.plaques_near(c, lat, lon, SAME_SITE_M, only_published=False):
@@ -34,23 +34,23 @@ def _attach(c, person_id, lat, lon, relation):
     lat, lon = round(lat, 4), round(lon, 4)
     place_id = c.execute('INSERT INTO place (lat, lon) VALUES (?, ?)', (lat, lon)).lastrowid
     plaque_id = c.execute(
-        "INSERT INTO plaque (osm_id, place_id, person_id, lat, lon, relation_type, "
-        "resolution, status) VALUES (?, ?, ?, ?, ?, ?, 'scan', 'published')",
-        (f'scan/{uuid.uuid4().hex}', place_id, person_id, lat, lon, relation)).lastrowid
+        "INSERT INTO plaque (osm_id, place_id, person_id, lat, lon, relation_type, relation_years, "
+        "resolution, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'scan', 'published')",
+        (f'scan/{uuid.uuid4().hex}', place_id, person_id, lat, lon, relation, period)).lastrowid
     return plaque_id, person_id, 'new_place'
 
 
-def _existing(c, p, lat, lon, relation):
+def _existing(c, p, lat, lon, relation, period=None):
     # Никогда не выводим из архива и не публикуем редакторские черновики.
     if not c.execute("SELECT 1 FROM plaque_subject s JOIN plaque b ON b.id=s.plaque_id "
                      "WHERE s.person_id=? AND b.status='published'", (p['id'],)).fetchone():
         return None
     if p['description_status'] == 'needs_review':
         return None
-    return _attach(c, p['id'], lat, lon, relation)
+    return _attach(c, p['id'], lat, lon, relation, period)
 
 
-def _publish(c, ref, story, lat, lon, relation):
+def _publish(c, ref, story, lat, lon, relation, period=None):
     person = ref.person
     now = datetime.now(timezone.utc).isoformat()
     person_id = db.upsert(c, 'person', 'wikidata_id', {
@@ -65,20 +65,22 @@ def _publish(c, ref, story, lat, lon, relation):
               (person_id, f'https://www.wikidata.org/wiki/{person.wikidata_id}', now))
     c.execute('INSERT INTO story (person_id, fact, source_id, model, created_at) VALUES (?,?,?,?,?)',
               (person_id, story.fact, source_id, story.model, now))
+    c.execute('INSERT INTO story_context (person_id, source_id, extract) VALUES (?,?,?)',
+              (person_id, source_id, ref.extract[:4000]))
     for link in importer.content_links_for(person):
         c.execute('INSERT INTO content_link (person_id, type, title, url, provider) '
                   'VALUES (:person_id, :type, :title, :url, :provider)', dict(link, person_id=person_id))
-    plaque_id, _, _ = _attach(c, person_id, lat, lon, relation)
+    plaque_id, _, _ = _attach(c, person_id, lat, lon, relation, period)
     return plaque_id, person_id, 'new_story'
 
 
-def discover(c, name, lat, lon, relation):
+def discover(c, name, lat, lon, relation, period=None):
     """Известное имя — без сети. Новое — поиск и один автор текста на QID."""
     with c:
         c.execute('BEGIN IMMEDIATE')
         people = _by_name(c, name)
         if people:
-            return _existing(c, people[0], lat, lon, relation) if len(people) == 1 else None
+            return _existing(c, people[0], lat, lon, relation, period) if len(people) == 1 else None
 
     ref = research.lookup(name)
     if not ref:
@@ -93,7 +95,7 @@ def discover(c, name, lat, lon, relation):
             if existing:
                 if research.name_key(existing['full_name']) != research.name_key(name):
                     return None
-                return _existing(c, existing, lat, lon, relation)
+                return _existing(c, existing, lat, lon, relation, period)
             now = int(time.time())
             c.execute('DELETE FROM generation_claim WHERE expires_at<=?', (now,))
             claimed = c.execute('INSERT OR IGNORE INTO generation_claim VALUES (?,?,?)',
@@ -114,8 +116,8 @@ def discover(c, name, lat, lon, relation):
             # Импорт/редактор мог успеть записать карточку во время сетевого вызова.
             existing = c.execute('SELECT * FROM person WHERE wikidata_id=?', (qid,)).fetchone()
             if existing:
-                return _existing(c, existing, lat, lon, relation)
-            return _publish(c, ref, story, lat, lon, relation)
+                return _existing(c, existing, lat, lon, relation, period)
+            return _publish(c, ref, story, lat, lon, relation, period)
     finally:
         with c:
             c.execute('DELETE FROM generation_claim WHERE qid=? AND owner=?', (qid, owner))

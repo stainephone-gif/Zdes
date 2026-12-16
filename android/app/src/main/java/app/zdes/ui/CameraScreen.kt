@@ -21,7 +21,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Settings
+import app.zdes.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,12 +41,34 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.zdes.data.ImageUtils
 
 @Composable
-fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
-    var contribute by remember { mutableStateOf(false) }
+fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
+    var offlineDialog by remember { mutableStateOf(false) }
+    val offline = vm.offline
+    if (offlineDialog) OfflineDialog(vm) { offlineDialog = false }
+    var contribute by remember(offline) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var busy by remember { mutableStateOf(false) }
+    var serverSettings by remember { mutableStateOf(false) }
+    if (serverSettings) ServerDialog { serverSettings = false }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                val photo = withContext(Dispatchers.IO) {
+                    runCatching { ImageUtils.fromGallery(context, uri) }.getOrNull()
+                }
+                busy = false
+                if (photo != null) onPhoto(photo, false, true)
+                else android.widget.Toast.makeText(
+                    context, "Не удалось прочитать файл. Выберите изображение до 16 МБ.",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
 
     var hasCamera by remember {
         mutableStateOf(
@@ -69,12 +93,13 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
     }
 
     if (!hasCamera) {
-        PermissionExplainer(onCollection) { permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA)) }
+        PermissionExplainer(offline, { offlineDialog = true }, onCollection, { gallery.launch("image/*") }, { serverSettings = true }) {
+            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        }
         return
     }
 
     var flashOn by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -114,15 +139,24 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onCollection, enabled = !busy) {
-                Icon(Icons.Default.Bookmark, contentDescription = null, tint = Color.White)
-                Text("Мои находки", color = Color.White)
+            if (BuildConfig.DEBUG && !offline) {
+                IconButton(onClick = { serverSettings = true }, enabled = !busy && !vm.installing) {
+                    Icon(Icons.Default.Settings, contentDescription = "Сервер", tint = Color.White)
+                }
             }
-            TextButton(
-                enabled = !busy,
+            TextButton(onClick = { offlineDialog = true }, enabled = !busy) {
+                Text(if (offline) "Офлайн ✓" else "Офлайн", color = Color.White)
+            }
+            if (offline) TextButton(onClick = { vm.localSearch(null, true) }, enabled = !busy && !vm.installing) {
+                Text("Все доски", color = Color.White)
+            } else TextButton(onClick = onCollection, enabled = !busy && !vm.installing) {
+                Text("Находки", color = Color.White)
+            }
+            if (!offline) TextButton(
+                enabled = !busy && !vm.installing,
                 onClick = { if (contribute) contribute = false else confirm = true },
             ) {
-                Text(if (contribute) "Добавление включено" else "Добавить доску", color = Color.White)
+                Text(if (contribute) "✓ Добавить" else "Добавить", color = Color.White)
             }
         }
         if (confirm) {
@@ -167,6 +201,16 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
                 .padding(horizontal = 32.dp),
         )
 
+        Text(
+            if (offline) "Поиск на телефоне · " + vm.packTitle.orEmpty()
+            else "Снимок отправляется на сервер и в GigaChat для чтения надписи",
+            color = Color.White, textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 110.dp)
+                .background(Color.Black.copy(alpha = 0.7f), MaterialTheme.shapes.small).padding(6.dp),
+        )
+
         Row(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -175,6 +219,9 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(onClick = { gallery.launch("image/*") }, enabled = !busy && !vm.installing) {
+                Icon(Icons.Default.PhotoLibrary, contentDescription = "Из галереи", tint = Color.White)
+            }
             IconButton(onClick = { flashOn = !flashOn }) {
                 Icon(
                     if (flashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
@@ -187,7 +234,7 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
                 Modifier
                     .size(74.dp)
                     .background(Color.White, CircleShape)
-                    .clickable(enabled = !busy) {
+                    .clickable(enabled = !busy && !vm.installing) {
                         busy = true
                         imageCapture.takePicture(
                             ContextCompat.getMainExecutor(context),
@@ -202,7 +249,7 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
                                             runCatching { ImageUtils.prepare(bytes, rotation) }.getOrNull()
                                         }
                                         busy = false
-                                        if (prepared != null) onPhoto(prepared, contribute)
+                                        if (prepared != null) onPhoto(prepared, contribute, false)
                                         else android.widget.Toast.makeText(
                                             context, "Попробуйте снять ещё раз", android.widget.Toast.LENGTH_SHORT,
                                         ).show()
@@ -228,7 +275,10 @@ fun CameraScreen(onPhoto: (ByteArray, Boolean) -> Unit, onNearby: () -> Unit, on
 }
 
 @Composable
-private fun PermissionExplainer(onCollection: () -> Unit, onRequest: () -> Unit) {
+private fun PermissionExplainer(
+    offline: Boolean, onOffline: () -> Unit,
+    onCollection: () -> Unit, onGallery: () -> Unit, onSettings: () -> Unit, onRequest: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxSize()
@@ -240,13 +290,17 @@ private fun PermissionExplainer(onCollection: () -> Unit, onRequest: () -> Unit)
         Text("Нужна камера", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(12.dp))
         Text(
-            "Приложение узнаёт человека по фотографии таблички. Без камеры остаётся " +
-                "список ваших находок.",
+            "Приложение узнаёт человека по фотографии таблички. Можно выбрать фото из галереи. " +
+                (if (offline) "Снимок обрабатывается на телефоне."
+                else "Снимок отправляется на сервер и в GigaChat для чтения надписи."),
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onRequest) { Text("Разрешить") }
-        TextButton(onClick = onCollection) { Text("Мои находки") }
+        TextButton(onClick = onGallery) { Text("Из галереи") }
+        TextButton(onClick = onOffline) { Text("Офлайн") }
+        if (!offline) TextButton(onClick = onCollection) { Text("Мои находки") }
+        if (BuildConfig.DEBUG) TextButton(onClick = onSettings) { Text("Сервер") }
     }
 }

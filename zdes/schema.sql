@@ -149,3 +149,11 @@ CREATE TABLE IF NOT EXISTS generation_claim (
     owner TEXT NOT NULL,
     expires_at INTEGER NOT NULL
 );
+
+-- Версия введения, на которой основана новая карточка. Для вопросов
+-- используем тот же материал, без повторного поиска и отправки фотографии.
+CREATE TABLE IF NOT EXISTS story_context (
+    person_id INTEGER PRIMARY KEY REFERENCES story(person_id) ON DELETE CASCADE,
+    source_id INTEGER NOT NULL REFERENCES source(id),
+    extract TEXT NOT NULL CHECK(length(extract) <= 4000)
+);

@@ -41,10 +41,15 @@ fun App(vm: AppViewModel = viewModel()) {
     ) {
         when (screen) {
             is Screen.Camera -> CameraScreen(
+                vm = vm,
                 onPhoto = vm::recognize,
                 onCollection = vm::collection,
                 onNearby = vm::openNearby,
             )
+
+            is Screen.LocalList -> OfflineList(screen.data, vm::localDetail,
+                { vm.localSearch(null, true) }, vm::toCamera)
+            is Screen.LocalCard -> OfflineCard(screen.plaque, { vm.back() }, vm::toCamera)
 
             is Screen.Collection -> CollectionScreen(
                 items = finds,
@@ -56,7 +61,7 @@ fun App(vm: AppViewModel = viewModel()) {
 
             is Screen.Candidates -> CandidatesScreen(
                 items = screen.items,
-                onPick = { person, plaque -> vm.openPerson(person, plaque) },
+                onPick = { person, plaque -> vm.openPerson(person, plaque, gallery = screen.gallery) },
                 onNone = { vm.toCamera() },
             )
 

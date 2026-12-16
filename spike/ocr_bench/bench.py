@@ -54,7 +54,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--photos', required=True, help='папка с фотографиями')
     ap.add_argument('--truth', default='ground_truth.csv')
-    ap.add_argument('--engines', default='', help='через запятую; по умолчанию все доступные')
+    ap.add_argument('--engines', default='', help='через запятую; по умолчанию только локальные')
     ap.add_argument('--candidates', type=int, default=6,
                     help='сколько табличек попадает в радиус гео-фильтра')
     ap.add_argument('--out', default='bench_results.csv')
@@ -62,7 +62,7 @@ def main():
 
     random.seed(42)
     truth = load_truth(args.truth)
-    wanted = [e.strip() for e in args.engines.split(',') if e.strip()] or list(ENGINES)
+    wanted = [e.strip() for e in args.engines.split(',') if e.strip()] or ['paddle', 'tesseract']
 
     active = {}
     for name in wanted:
@@ -111,6 +111,9 @@ def main():
             })
         print(f'  [{i}/{len(truth)}] {item["file"]}')
 
+    if not rows:
+        print('Нет доступных фотографий для сравнения')
+        return 1
     with open(args.out, 'w', encoding='utf-8', newline='') as fh:
         writer = csv.DictWriter(fh, fieldnames=list(rows[0]))
         writer.writeheader()

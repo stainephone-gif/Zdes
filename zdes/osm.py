@@ -19,8 +19,6 @@ QUERY_TEMPLATE = '''
   nwr["memorial"="plaque"]["subject:wikidata"]({bbox});
   nwr["memorial:type"="plaque"]["inscription"]({bbox});
   nwr["memorial:type"="plaque"]["subject:wikidata"]({bbox});
-  nwr["historic"="memorial"]["inscription"]({bbox});
-  nwr["historic"="memorial"]["subject:wikidata"]({bbox});
 );
 out center tags;
 '''
@@ -54,6 +52,9 @@ def parse_response(payload: dict) -> list[OsmPlaque]:
         if el.get('type') == 'count':
             continue
         tags = el.get('tags') or {}
+        # В общем экспорте могут быть памятники, бюсты и прочие мемориалы.
+        if tags.get('memorial', tags.get('memorial:type', 'plaque')) != 'plaque':
+            continue
         lat = el.get('lat') or (el.get('center') or {}).get('lat')
         lon = el.get('lon') or (el.get('center') or {}).get('lon')
         if lat is None or lon is None:
@@ -98,8 +99,12 @@ def deduplicate(plaques: list[OsmPlaque], radius_m: float = 15.0) -> list[OsmPla
         twin = next(
             (k for k in kept
              if haversine_m(p.lat, p.lon, k.lat, k.lon) <= radius_m
-             and (not p.inscription or not k.inscription
-                  or p.inscription.strip() == k.inscription.strip())),
+             and not (p.subject_wikidata and k.subject_wikidata
+                      and p.subject_wikidata != k.subject_wikidata)
+             and ((p.inscription and k.inscription
+                   and p.inscription.strip() == k.inscription.strip())
+                  or (p.subject_wikidata and p.subject_wikidata == k.subject_wikidata
+                      and (not p.inscription or not k.inscription)))),
             None,
         )
         if twin is None:
