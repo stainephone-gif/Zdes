@@ -13,8 +13,8 @@ android {
         applicationId = "app.zdes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.5.1"
+        versionCode = 7
+        versionName = "0.6"
 
         // Адрес бэкенда. На эмуляторе 10.0.2.2 — это localhost машины-хоста.
         // Для телефона в той же сети подставьте IP компьютера: http://192.168.x.x:8000
@@ -24,7 +24,7 @@ android {
     buildTypes {
         debug {
             // CI debug signing keys are temporary. Keep the original pilot and its personal references.
-            applicationIdSuffix = ".pilot"
+            applicationIdSuffix = ".pilot06"
             isMinifyEnabled = false
         }
         release {

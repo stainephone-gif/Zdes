@@ -7,10 +7,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.location.Location
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Random
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,12 +27,12 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImageUtilsTest {
-    private fun jpeg(w: Int, h: Int): ByteArray {
+    private fun jpeg(w: Int, h: Int, seed: Long = 2026): ByteArray {
         val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)
         canvas.drawColor(Color.BLACK)
         val paint = Paint().apply { color = Color.WHITE }
-        val rng = Random(2026)
+        val rng = Random(seed)
         repeat(150) {
             val x = rng.nextInt(w - 40).toFloat()
             val y = rng.nextInt(h - 40).toFloat()
@@ -75,17 +79,80 @@ class ImageUtilsTest {
             catalog.install(Uri.fromFile(file))
             val gallery = ImageUtils.fromGallery(context, Uri.fromFile(picture))
             val camera = ImageUtils.prepare(picture.readBytes(), 0)
-            val farAway = Location("test").apply { latitude = 56.0; longitude = 38.0; accuracy = 10f }
+            val farAway = fix(56.0, 38.0)
             runBlocking {
                 val trial = catalog.find(gallery, null)
                 val item = trial.hits.single().plaque
                 catalog.updateReference(item, requireNotNull(trial.sample))
-                assertTrue(catalog.find(camera, farAway).hits.isEmpty())
+                assertNull(catalog.find(null, farAway).hits.firstOrNull())
+                assertEquals(item.key, catalog.find(camera, farAway).match?.key)
                 assertEquals(item.key, catalog.find(camera, null).match?.key)
             }
         } finally {
             catalog.remove()
             picture.delete()
+            file.delete()
+        }
+    }
+
+    private fun fix(lat: Double = 55.75, lon: Double = 37.63) = Location("test").apply {
+        latitude = lat
+        longitude = lon
+        accuracy = 10f
+        elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+    }
+
+    @Test fun locationMustBeCurrentAndAccurate() {
+        assertTrue(DeviceLocation.usable(fix()))
+        assertFalse(DeviceLocation.usable(fix().apply { accuracy = 300f }))
+        assertFalse(DeviceLocation.usable(fix().apply { removeAccuracy() }))
+        assertFalse(DeviceLocation.usable(fix().apply { elapsedRealtimeNanos -= 31_000_000_000L }))
+        assertFalse(DeviceLocation.usable(fix().apply { latitude = 99.0 }))
+    }
+
+    @Test fun localFirstAndAutomaticWidening() {
+        val context = RuntimeEnvironment.getApplication()
+        val catalog = OfflineCatalog(context)
+        val file = File(context.cacheDir, "cases.json")
+        fun install(items: List<LocalPlaque>) {
+            file.writeText(Json.encodeToString(LocalPack(1, "Тест", items)))
+            catalog.install(Uri.fromFile(file))
+        }
+        val first = LocalPlaque("a", "А", "Дом 1", "А", "Тест", 55.75, 37.63)
+        val other = LocalPlaque("b", "Б", "Дом 2", "Б", "Тест", 55.79, 37.68)
+        val frame = ImageUtils.prepare(jpeg(480, 640), 0)
+        val secondFrame = ImageUtils.prepare(jpeg(480, 640, 53), 0)
+        try {
+            runBlocking {
+                install(listOf(first))
+                assertNull(catalog.find(frame, fix()).match)
+                val a = first.copy(features = requireNotNull(catalog.find(frame, null).sample))
+                val b = other.copy(features = requireNotNull(catalog.find(secondFrame, null).sample))
+                install(listOf(a, b))
+                val nearby = catalog.find(frame, fix())
+                assertEquals("a", nearby.match?.key)
+                assertEquals(1, nearby.hits.size)
+                val remote = catalog.find(secondFrame, fix())
+                assertEquals("b", remote.match?.key)
+                assertEquals(other.lat, remote.match?.lat)
+                assertEquals("b", catalog.find(secondFrame, null).match?.key)
+                assertEquals("b", catalog.find(secondFrame, fix().apply { accuracy = 300f }).match?.key)
+                assertEquals("b", catalog.find(secondFrame, fix().apply { elapsedRealtimeNanos = 0 }).match?.key)
+                install(listOf(first, b))
+                assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
+                install(listOf(a, other.copy(features = a.features)))
+                assertNull(catalog.find(frame, fix()).match)
+                install(listOf(a, b.copy(lat = a.lat, lon = a.lon)))
+                assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
+                assertEquals(2, catalog.find(null, fix()).hits.size)
+                val dummy = Base64.encodeToString(ByteArray(160), Base64.NO_WRAP)
+                val many = (1..65).map { first.copy(key = "item/$it", features = dummy) }
+                install(many + b.copy(lat = null, lon = null))
+                assertEquals("b", catalog.find(secondFrame, null).match?.key)
+                assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
+            }
+        } finally {
+            catalog.remove()
             file.delete()
         }
     }

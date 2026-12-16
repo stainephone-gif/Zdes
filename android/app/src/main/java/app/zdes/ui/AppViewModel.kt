@@ -80,23 +80,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = app.getSharedPreferences("offline", Context.MODE_PRIVATE)
     var packTitle by mutableStateOf(settings.getString("pack", null))
         private set
-    var offline by mutableStateOf(settings.getBoolean("offline", false))
+    var offline by mutableStateOf(settings.getBoolean("offline", true))
         private set
-    var fromScreen by mutableStateOf(false)
-        private set
+    var locationPrompted = false
     var installing by mutableStateOf(false)
         private set
     var importMessage by mutableStateOf<String?>(null)
         private set
 
     fun setLocalMode(value: Boolean) {
-        offline = value && packTitle != null
-        fromScreen = false
+        offline = value
         settings.edit().putBoolean("offline", offline).apply()
-    }
-
-    fun setScreenMode(value: Boolean) {
-        fromScreen = offline && value
     }
 
     fun importPack(uri: android.net.Uri) {
@@ -121,7 +115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         packTitle = null
         importMessage = null
         settings.edit().clear().apply()
-        setLocalMode(false)
+        setLocalMode(true)
     }
 
     fun localDetail(item: LocalPlaque) {
@@ -154,17 +148,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun localSearch(photo: ByteArray?, ignoreLocation: Boolean) {
+    fun localSearch(ignoreLocation: Boolean) {
         val pending = (current as? Screen.LocalList)?.data?.sample
         if (current !is Screen.LocalList) push(Screen.Processing("Ищу на телефоне"))
         else replace(Screen.Processing("Ищу на телефоне"))
         loading = viewModelScope.launch {
             try {
                 val loc = if (ignoreLocation) null else DeviceLocation.last(getApplication(), refresh = true)
-                val results = withContext(Dispatchers.IO) { catalog.find(photo, loc) }
-                replace(Screen.LocalList(if (photo == null && pending != null && ignoreLocation)
+                val results = withContext(Dispatchers.IO) { catalog.find(null, loc) }
+                replace(Screen.LocalList(if (pending != null && ignoreLocation)
                     results.copy(sample = pending, message = "Выберите доску с последнего снимка") else results))
-                results.match?.let { localDetail(it) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
@@ -196,13 +189,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun recognize(photo: ByteArray, contribute: Boolean, gallery: Boolean) {
-        if (offline) return localSearch(photo, gallery || fromScreen)
-        push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
+        push(Screen.Processing("Ищу доску"))
         loading = viewModelScope.launch {
-            val location = if (gallery) null else DeviceLocation.last(getApplication(), refresh = contribute)
+            val location = if (gallery) null else DeviceLocation.forCapture(getApplication())
+            val local = try {
+                if (packTitle == null) null else withContext(Dispatchers.Default) {
+                    catalog.find(photo, location)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                replace(Screen.Failure("Не удалось прочитать каталог", "Откройте файл заново. Фото не отправлено."))
+                return@launch
+            }
+            // The server is optional. A missing fix, a local match, or a gallery photo with
+            // a catalog never leads to an upload. The device location is never saved as a result.
+            if (offline || local?.match != null || (gallery && local != null) ||
+                (!gallery && location == null)) {
+                if (local == null) {
+                    replace(Screen.Failure("Нужен каталог на телефоне",
+                        "Откройте «Каталог» и выберите файл JSON. Фото не отправлено."))
+                } else {
+                    replace(Screen.LocalList(local))
+                    local.match?.let { localDetail(it) }
+                }
+                return@launch
+            }
+            val add = contribute && !gallery && location != null && location.accuracy <= 30f
+            replace(Screen.Processing(if (add) "Читаю доску и ищу источники" else "Читаю доску на сервере"))
             runCatching {
                 withContext(Dispatchers.IO) {
-                    Api.recognize(photo, location, contribute && !gallery)
+                    Api.recognize(photo, location, add)
                 }
             }.onSuccess { response ->
                 val first = response.candidates.firstOrNull()
@@ -213,6 +229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         openPerson(personId, first.plaqueId, replaceCurrent = true, gallery = gallery)
                     }
                     response.status == "ambiguous" -> replace(Screen.Candidates(response.candidates, gallery))
+                    local != null -> replace(Screen.LocalList(local))
                     else -> replace(
                         Screen.Failure(
                             "Нет уверенного совпадения",
@@ -226,7 +243,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                replace(Screen.Failure(error.message ?: "Сервер недоступен", null))
+                if (local != null) replace(Screen.LocalList(local.copy(message =
+                    "Сервер недоступен. " + local.message)))
+                else replace(Screen.Failure(error.message ?: "Сервер недоступен", null))
             }
         }
     }
@@ -252,7 +271,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openNearby() {
-        if (offline) return localSearch(null, false)
+        if (offline) return localSearch(false)
         push(Screen.Processing("Смотрю, что рядом"))
         loading = viewModelScope.launch {
             val location = DeviceLocation.last(getApplication(), refresh = true)

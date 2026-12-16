@@ -126,43 +126,81 @@ class OfflineCatalog(private val context: Context) {
         } finally { bmp.recycle() }
     }
 
+    private fun nearby(pack: LocalPack, gps: Location, radius: Int): List<LocalHit> {
+        val distance = FloatArray(1)
+        return pack.items.mapNotNull { p ->
+            if (p.lat == null || p.lon == null) return@mapNotNull null
+            Location.distanceBetween(gps.latitude, gps.longitude, p.lat, p.lon, distance)
+            if (distance[0] <= radius) LocalHit(p, distance[0].roundToInt()) else null
+        }.sortedBy { it.meters }
+    }
+
     suspend fun find(photo: ByteArray?, location: Location?): LocalResults {
         val pack = read()
-        val gps = location?.takeIf { it.hasAccuracy() && it.accuracy in 0f..100f }
-        val radius = if (photo == null) 500 else max(75, 50+(gps?.accuracy?.roundToInt() ?: 0))
-        val geo = pack.items.mapNotNull { p ->
-            if (gps == null) LocalHit(p, null)
-            else if (p.lat == null || p.lon == null) null
-            else {
-                val meters = FloatArray(1)
-                Location.distanceBetween(gps.latitude, gps.longitude, p.lat, p.lon, meters)
-                if (meters[0] <= radius) LocalHit(p, meters[0].roundToInt()) else null
-            }
-        }.sortedBy { it.meters }
-        val note = if (gps == null) "Без привязки к месту" else "В радиусе $radius м"
-        val sample = photo?.let { describe(it) }?.takeIf { PlaqueVision.valid(it) }
-        val pending = sample?.let { Base64.encodeToString(it, Base64.NO_WRAP) }
-        if (geo.isEmpty()) return LocalResults(emptyList(),
-            "$note в этом каталоге досок нет. Проверьте адрес в полном списке.", sample = pending)
-        val count = geo.count { it.plaque.features.isNotEmpty() }
-        if (sample == null || count !in 1..64) {
-            val action = when {
-                photo == null -> "Выберите доску"
-                sample == null -> "Мало деталей на снимке. Попробуйте снять ближе"
-                count == 0 -> "Нет эталонных снимков. Выберите по надписи"
-                else -> "Слишком много эталонов. Уточните имя или адрес"
-            }
-            return LocalResults(geo, "$note · ${geo.size}. $action", sample = pending)
+        val gps = location?.takeIf(DeviceLocation::usable)
+        val radius = if (photo == null) 500 else max(75, 50 + (gps?.accuracy?.roundToInt() ?: 0))
+        val near = if (gps == null) emptyList() else nearby(pack, gps, radius)
+        fun all() = pack.items.map { LocalHit(it, null) }
+        if (photo == null) {
+            // Browsing nearby is deliberately limited to the area. Only a photo widens automatically.
+            if (gps == null) return LocalResults(all(), "Весь каталог · ${pack.items.size} досок")
+            return LocalResults(near, if (near.isEmpty()) "В радиусе $radius м досок нет"
+                else "В радиусе $radius м · ${near.size} досок")
         }
-        val ranked = geo.map { hit ->
+
+        // Extract once. GPS orders comparisons but contributes no votes to a visual match.
+        val sample = describe(photo)
+        if (!PlaqueVision.valid(sample)) {
+            return LocalResults(near.ifEmpty { all() }, "Мало деталей. Снимите ближе или найдите по надписи.")
+        }
+        val scores = mutableMapOf<String, Int>()
+        suspend fun compare(plaque: LocalPlaque) {
+            if (plaque.features.isEmpty() || plaque.key in scores) return
             currentCoroutineContext().ensureActive()
-            if (hit.plaque.features.isEmpty()) hit else hit.copy(
-                score = PlaqueVision.score(sample, Base64.decode(hit.plaque.features, Base64.NO_WRAP)))
+            scores[plaque.key] = PlaqueVision.score(sample, Base64.decode(plaque.features, Base64.NO_WRAP))
+        }
+        fun ranked(hits: List<LocalHit>) = hits.map { hit ->
+            val score = scores[hit.plaque.key] ?: 0
+            if (score == 0) hit else hit.copy(score = score)
         }.sortedByDescending { it.score }
-        val first = ranked.first()
-        val confident = PlaqueVision.confident(first.score, ranked.getOrNull(1)?.score ?: 0)
-        return LocalResults(ranked, "$note · ${geo.size}. " +
-            if (confident) "Найдено сходство с эталоном" else "Проверьте по имени и адресу",
-            if (confident) first.plaque else null, if (confident) null else pending)
+        fun winner(hits: List<LocalHit>): LocalPlaque? {
+            val best = hits.firstOrNull() ?: return null
+            return best.plaque.takeIf { PlaqueVision.confident(best.score, hits.getOrNull(1)?.score ?: 0) }
+        }
+
+        if (near.isNotEmpty()) {
+            for (hit in near) compare(hit.plaque)
+            val local = ranked(near)
+            val best = winner(local)
+            // Use the fast path only for a strong, unique reference. Repeated photos cannot
+            // disambiguate two different plaques, even if one is close to the phone.
+            if (best != null && local.first().score >= 16 &&
+                pack.items.none { it.key != best.key && it.features == best.features }) {
+                return LocalResults(local, "Совпадение по фото в радиусе $radius м", best)
+            }
+        }
+
+        // Unknown position, gallery, absent references, weak or ambiguous local result.
+        // No 64-reference cutoff. Keep only integer scores, with cancellation between comparisons.
+        for (p in pack.items) compare(p)
+        val nearKeys = near.mapTo(hashSetOf()) { it.plaque.key }
+        val candidates = if (near.isEmpty()) all() else near + pack.items
+            .filterNot { it.key in nearKeys }.map { LocalHit(it, null) }
+        val full = ranked(candidates)
+        val match = winner(full)
+        if (match != null) {
+            val message = if (gps != null && match.key !in nearKeys)
+                "Доска найдена по фото за пределами радиуса $radius м"
+            else "Совпадение по фото в каталоге"
+            return LocalResults(full, message, match)
+        }
+        val message = when {
+            scores.isEmpty() -> "В каталоге пока нет фотоэталонов. Выберите по надписи."
+            full.first().score >= 8 -> "Есть похожие доски. Сверьте имя и адрес."
+            near.isNotEmpty() -> "Точного совпадения нет. Сначала показаны доски рядом."
+            else -> "Проверены все фотоэталоны. Попробуйте найти по надписи."
+        }
+        val hits = if (near.isNotEmpty() && full.first().score < 8) candidates else full
+        return LocalResults(hits, message, sample = Base64.encodeToString(sample, Base64.NO_WRAP))
     }
 }

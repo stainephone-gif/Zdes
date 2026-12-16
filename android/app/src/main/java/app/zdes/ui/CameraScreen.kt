@@ -44,7 +44,10 @@ import app.zdes.data.ImageUtils
 fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Unit, onNearby: () -> Unit, onCollection: () -> Unit) {
     var offlineDialog by remember { mutableStateOf(false) }
     val offline = vm.offline
-    val fromScreen = vm.fromScreen
+    val needsCatalog = offline && vm.packTitle == null
+    val firstPack = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importPack(uri)
+    }
     if (offlineDialog) OfflineDialog(vm) { offlineDialog = false }
     var contribute by remember(offline) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
@@ -78,29 +81,47 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
         )
     }
     val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { hasCamera = it }
+
+    // Only a camera shot or an explicit tap on Nearby may request location. A denial
+    // continues the same shot locally. No gallery selection goes through this callback.
+    var pendingPhoto by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingNearby by remember { mutableStateOf(false) }
+    val locationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { granted -> hasCamera = granted[Manifest.permission.CAMERA] == true }
+    ) {
+        busy = false
+        val frame = pendingPhoto
+        pendingPhoto = null
+        if (frame != null) onPhoto(frame, contribute, false)
+        else if (pendingNearby) onNearby()
+        pendingNearby = false
+    }
+    fun hasLocation() = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(context,
+        Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    fun requestLocation() {
+        vm.locationPrompted = true
+        locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION))
+    }
+    fun selectPhoto() {
+        if (needsCatalog) offlineDialog = true else gallery.launch("image/*")
+    }
 
     LaunchedEffect(Unit) {
-        if (!hasCamera) {
-            permissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                )
-            )
-        }
+        if (!hasCamera) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
     if (!hasCamera) {
-        PermissionExplainer(offline, { offlineDialog = true }, onCollection, { gallery.launch("image/*") }, { serverSettings = true }) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+        PermissionExplainer(offline, { offlineDialog = true }, onCollection, { selectPhoto() }, { serverSettings = true }) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
         }
         return
     }
 
-    var flashOn by remember(fromScreen) { mutableStateOf(false) }
+    var flashOn by remember { mutableStateOf(false) }
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -146,11 +167,11 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 }
             }
             TextButton(onClick = { offlineDialog = true }, enabled = !busy) {
-                Text(if (offline) "Офлайн ✓" else "Офлайн", color = Color.White)
+                Text(if (vm.packTitle != null) "Каталог ✓" else "Каталог", color = Color.White)
             }
-            if (offline) TextButton(onClick = { vm.localSearch(null, true) }, enabled = !busy && !vm.installing) {
+            if (offline && !needsCatalog) TextButton(onClick = { vm.localSearch(true) }, enabled = !busy && !vm.installing) {
                 Text("Все доски", color = Color.White)
-            } else TextButton(onClick = onCollection, enabled = !busy && !vm.installing) {
+            } else if (!offline) TextButton(onClick = onCollection, enabled = !busy && !vm.installing) {
                 Text("Находки", color = Color.White)
             }
             if (!offline) TextButton(
@@ -171,11 +192,6 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                     TextButton(onClick = {
                         contribute = true
                         confirm = false
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-                            != PackageManager.PERMISSION_GRANTED) {
-                            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA,
-                                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-                        }
                     }) { Text("Разрешить") }
                 },
                 dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
@@ -191,7 +207,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 .border(2.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(6.dp)),
         )
         Text(
-            if (fromScreen) "Поместите доску в кадр без рамки монитора" else "Наведите на табличку целиком",
+            if (needsCatalog) "Загрузите каталог для поиска" else "Наведите на табличку целиком",
             color = Color.White,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium,
@@ -209,19 +225,16 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (offline) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("С экрана", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = fromScreen, onCheckedChange = vm::setScreenMode,
-                        enabled = !busy && !vm.installing)
+            if (needsCatalog) {
+                Button(onClick = { firstPack.launch(arrayOf("*/*")) }, enabled = !vm.installing) {
+                    Text(if (vm.installing) "Проверяем…" else "Выбрать файл каталога")
                 }
-            }
-            Text(
+                vm.importMessage?.let { Text(it, color = Color.White, style = MaterialTheme.typography.labelMedium) }
+            } else Text(
                 when {
-                    fromScreen -> "Без GPS · сравним с фотоэталонами всего каталога"
                     offline -> "Поиск на телефоне · " + vm.packTitle.orEmpty()
-                    else -> "Снимок отправляется на сервер и в GigaChat для чтения надписи"
+                    vm.packTitle != null -> "Если доска не найдена, снимок с геопозицией получат сервер и GigaChat"
+                    else -> "Включён поиск на сервере и в GigaChat"
                 },
                 color = Color.White, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
             )
@@ -235,10 +248,10 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { gallery.launch("image/*") }, enabled = !busy && !vm.installing) {
+            IconButton(onClick = { selectPhoto() }, enabled = !busy && !vm.installing) {
                 Icon(Icons.Default.PhotoLibrary, contentDescription = "Из галереи", tint = Color.White)
             }
-            IconButton(onClick = { flashOn = !flashOn }, enabled = !fromScreen && !busy) {
+            IconButton(onClick = { flashOn = !flashOn }, enabled = !busy) {
                 Icon(
                     if (flashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
                     contentDescription = if (flashOn) "Выключить фонарик" else "Включить фонарик",
@@ -251,6 +264,10 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                     .size(74.dp)
                     .background(Color.White, CircleShape)
                     .clickable(enabled = !busy && !vm.installing) {
+                        if (needsCatalog) {
+                            offlineDialog = true
+                            return@clickable
+                        }
                         busy = true
                         imageCapture.takePicture(
                             ContextCompat.getMainExecutor(context),
@@ -272,6 +289,11 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                                     scope.launch {
                                         val prepared = withContext(Dispatchers.Default) {
                                             runCatching { ImageUtils.prepare(frame.first, frame.second) }.getOrNull()
+                                        }
+                                        if (prepared != null && !hasLocation() && !vm.locationPrompted) {
+                                            pendingPhoto = prepared
+                                            requestLocation()
+                                            return@launch
                                         }
                                         busy = false
                                         if (prepared != null) onPhoto(prepared, contribute, false)
@@ -296,7 +318,17 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 if (busy) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
             }
 
-            IconButton(onClick = onNearby, enabled = !busy && !vm.installing) {
+            IconButton(onClick = {
+                when {
+                    needsCatalog -> offlineDialog = true
+                    hasLocation() -> onNearby()
+                    else -> {
+                        pendingNearby = true
+                        busy = true
+                        requestLocation()
+                    }
+                }
+            }, enabled = !busy && !vm.installing) {
                 Icon(Icons.Default.Place, contentDescription = "Таблички рядом", tint = Color.White)
             }
         }
@@ -328,7 +360,7 @@ private fun PermissionExplainer(
         Spacer(Modifier.height(24.dp))
         Button(onClick = onRequest) { Text("Разрешить") }
         TextButton(onClick = onGallery) { Text("Из галереи") }
-        TextButton(onClick = onOffline) { Text("Офлайн") }
+        TextButton(onClick = onOffline) { Text("Каталог") }
         if (!offline) TextButton(onClick = onCollection) { Text("Мои находки") }
         if (BuildConfig.DEBUG) TextButton(onClick = onSettings) { Text("Сервер") }
     }

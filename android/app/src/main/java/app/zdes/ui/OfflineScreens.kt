@@ -42,15 +42,9 @@ fun OfflineDialog(vm: AppViewModel, close: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(vm.packTitle ?: "Выберите файл каталога «Здесь» в формате JSON.")
                 Spacer(Modifier.height(12.dp))
-                Text("В режиме офлайн снимки и координаты остаются на телефоне. Для узнавания по фото нужны эталоны. Список и поиск по имени работают и без них.")
+                Text("Камера сначала ищет рядом, затем по всему каталогу. Галерея сразу ищет по всем фотоэталонам. Без геопозиции поиск работает на телефоне.")
                 if (vm.packTitle != null) {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("Только офлайн", Modifier.weight(1f))
-                        Switch(checked = vm.offline, enabled = !vm.installing,
-                            onCheckedChange = vm::setLocalMode)
-                    }
-                    if (!vm.offline) Text("В сетевом режиме фото передаётся серверу и в GigaChat.")
-                    TextButton(onClick = { vm.localSearch(null, true); close() }, enabled = !vm.installing) {
+                    TextButton(onClick = { vm.localSearch(true); close() }, enabled = !vm.installing) {
                         Text("Весь каталог")
                     }
                 }
@@ -64,6 +58,14 @@ fun OfflineDialog(vm: AppViewModel, close: () -> Unit) {
                 if (vm.packTitle != null) TextButton(onClick = { confirm = "remove" }, enabled = !vm.installing) {
                     Text("Убрать локальную копию")
                 }
+                HorizontalDivider()
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Разрешить поиск на сервере", Modifier.weight(1f))
+                    Switch(checked = !vm.offline, enabled = !vm.installing,
+                        onCheckedChange = { vm.setLocalMode(!it) })
+                }
+                Text("Если включить, при отсутствии совпадения снимок камеры с координатами получат сервер и GigaChat. Фото из галереи можно отправлять только при отсутствии каталога, без координат.",
+                    style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = { TextButton(onClick = close) { Text("Готово") } },
