@@ -31,7 +31,9 @@ sealed interface Screen {
     data object Collection : Screen
     data object Camera : Screen
     data class LocalList(val data: LocalResults) : Screen
-    data class LocalCard(val plaque: LocalPlaque) : Screen
+    data class LocalCard(
+        val plaque: LocalPlaque, val sample: String?, val busy: Boolean = false, val note: String? = null,
+    ) : Screen
     data class Processing(val stage: String) : Screen
     data class Candidates(val items: List<PlaqueBrief>, val gallery: Boolean) : Screen
     data class Person(val card: PersonCard) : Screen
@@ -99,7 +101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 packTitle = withContext(Dispatchers.IO) { catalog.install(uri) }
                 settings.edit().putString("pack", packTitle).apply()
                 setLocalMode(true)
-                importMessage = "Готово. Для проверки выберите снимок из галереи."
+                importMessage = "Каталог загружен. Для поиска по адресу выберите «Весь каталог»."
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 importMessage = "Не удалось загрузить каталог. Проверьте формат и размер до 12 МБ."
@@ -115,16 +117,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         setLocalMode(false)
     }
 
-    fun localDetail(item: LocalPlaque) = push(Screen.LocalCard(item))
+    fun localDetail(item: LocalPlaque) {
+        val list = current as? Screen.LocalList ?: return
+        push(Screen.LocalCard(item, list.data.sample))
+    }
+
+    fun changeReference() {
+        val card = current as? Screen.LocalCard ?: return
+        val list = _stack.value.dropLast(1).lastOrNull() as? Screen.LocalList ?: return
+        if (card.busy || (!card.plaque.personal && card.sample == null)) return
+        val sample = if (card.plaque.personal) null else card.sample
+        replace(card.copy(busy = true, note = null))
+        loading = viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { catalog.updateReference(card.plaque, sample) }
+                val hits = list.data.hits.map {
+                    if (it.plaque.key == updated.key) it.copy(plaque = updated, score = 0) else it
+                }
+                val message = if (updated.personal) "Эталон сохранён на телефоне" else "Личный эталон удалён"
+                // Consume the sample, so returning to the list cannot assign it to another plaque.
+                _stack.value = _stack.value.dropLast(2) + listOf(
+                    Screen.LocalList(LocalResults(hits, "Досок в списке · ${hits.size}")),
+                    Screen.LocalCard(updated, null, note = message),
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                replace(card.copy(note = "Не удалось изменить эталон. Проверьте, нет ли повтора и свободно ли место. Лимит каталога 12 МБ."))
+            }
+        }
+    }
 
     fun localSearch(photo: ByteArray?, ignoreLocation: Boolean) {
+        val pending = (current as? Screen.LocalList)?.data?.sample
         if (current !is Screen.LocalList) push(Screen.Processing("Ищу на телефоне"))
         else replace(Screen.Processing("Ищу на телефоне"))
         loading = viewModelScope.launch {
             try {
                 val loc = if (ignoreLocation) null else DeviceLocation.last(getApplication(), refresh = true)
                 val results = withContext(Dispatchers.IO) { catalog.find(photo, loc) }
-                replace(Screen.LocalList(results))
+                replace(Screen.LocalList(if (photo == null && pending != null && ignoreLocation)
+                    results.copy(sample = pending, message = "Выберите доску с последнего снимка") else results))
                 results.match?.let { localDetail(it) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -144,6 +176,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun back(): Boolean {
+        if ((current as? Screen.LocalCard)?.busy == true) return true
         if (_stack.value.size <= 1) return false
         loading?.cancel()
         _stack.value = _stack.value.dropLast(1)

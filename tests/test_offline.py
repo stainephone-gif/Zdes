@@ -38,6 +38,56 @@ class OfflineTests(unittest.TestCase):
                 [15, 'Писатель', '{"type":"Point","coordinates":[37.5,55.75]}']])
         self.assertEqual(next(pack.city_rows(path))['lon'], 37.5)
 
+    def test_moscow_details_attribution_and_no_remote_photos(self):
+        path = self.folder / 'city.json'
+        row = dict(global_id=3100000001, Name='Памяти мастера', Location='Дом 1',
+                   Text='Мастер работал здесь', Photo=[{'Photo': 'private-uuid'}],
+                   Material=['мрамор', 'бронза'], InstallationDate='01.07.1990',
+                   Authors=[dict(Profession='скульптор', AuthorsName='Автор')],
+                   geodata_center=dict(type='Point', coordinates=[37.6, 55.7]))
+        path.write_text(json.dumps([row]))
+        data = pack.build(list(pack.city_rows(path)), 'Москва')
+        item = json.loads(data)['items'][0]
+        self.assertNotIn(b'private-uuid', data)
+        self.assertNotIn('features', item)
+        self.assertIn(pack.MOS, item['source'])
+        self.assertIn('3100000001', item['source'])
+        for word in ['Мастер работал здесь', 'мрамор, бронза', '1990', 'Автор']:
+            self.assertIn(word, item['text'])
+        self.assertNotIn('01.07', item['text'])
+
+    def test_approved_overlay_keeps_reference_and_same_person_elsewhere(self):
+        key = 'mos/10'
+        city = [dict(self.entry, key=key, source=pack.MOS, lat=55.75, lon=37.6),
+                dict(self.entry, key='mos/11', address='Другой дом')]
+        ref = base64.b64encode(bytes(160)).decode()
+        pilot = dict(self.entry, key='a', features=ref, text='Первый факт', address='Нужна сверка')
+        overlay = dict(version=1, items=[pilot, dict(self.entry, key='b')])
+        rows = pack.combine(city, overlay, {'a': key, 'b': None})
+        items = json.loads(pack.build(rows, 'Москва'))['items']
+        self.assertEqual([r['key'] for r in items], [key, 'mos/11', 'b'])
+        self.assertEqual(items[0]['features'], ref)
+        self.assertEqual(items[0]['address'], 'Дом')
+        self.assertEqual(items[0]['lat'], 55.75)
+        self.assertEqual(items[0]['text'], 'Первый факт\n\nТекст')
+        self.assertIn(pack.MOS, items[0]['source'])
+        self.assertIn('Фото', items[0]['source'])
+        self.assertNotIn('features', items[1])
+        for links in [{'a': key}, {'a': key, 'b': key}, {'a': 'missing', 'b': None}]:
+            with self.assertRaises(ValueError):
+                pack.combine(city, overlay, links)
+        with self.assertRaises(ValueError):
+            pack.combine(city + [city[0]], overlay, {'a': key, 'b': None})
+
+    def test_invalid_saved_features(self):
+        for bad in ['?' * 216, base64.b64encode(bytes(161)).decode(),
+                    base64.b64encode(bytes([255]) * 160).decode(), base64.b64encode(bytes(140)).decode()]:
+            with self.assertRaises(ValueError):
+                pack.build([dict(self.entry, features=bad)], 'Тест')
+        with self.assertRaises(ValueError):
+            pack.build([dict(self.entry, features=base64.b64encode(bytes(160)).decode(),
+                             photo='file.jpg')], 'Тест', self.folder)
+
     def test_preserve_same_house_without_inscriptions(self):
         def plaque(osm_id, person):
             return osm.OsmPlaque(osm_id, 55.75, 37.6, None, person, None, None, None)
