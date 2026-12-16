@@ -1,5 +1,4 @@
 """Изолированные проверки HTTP, SQLite и адаптеров без сети, ключей и платных вызовов."""
-import os
 import tempfile
 import threading
 import unittest
@@ -216,11 +215,11 @@ class ResearchTest(unittest.TestCase):
 
     def test_evidence_must_be_in_source(self):
         data = dict(fact=FACT, bio=BIO, fact_evidence=FACT, bio_evidence=BIO)
-        with patch.dict(os.environ, ZDES_STORY_MODEL='test', ANTHROPIC_API_KEY='test'), \
-                patch.object(httpx, 'post') as post:
-            post.return_value.json.return_value = {
-                'content': [{'type': 'tool_use', 'name': 'write_card', 'input': data}]}
-            self.assertEqual(research.generate(REF), STORY)
+        with patch.object(research.gigachat, 'client') as provider:
+            provider.return_value.complete.return_value = data
+            result = research.generate(REF)
+            self.assertEqual((result.fact, result.bio), (FACT, BIO))
+            self.assertEqual(result.evidence, (FACT, BIO))
             data['fact_evidence'] = 'Придуманное свидетельство, которого нет в статье.'
             with self.assertRaises(ValueError):
                 research.generate(REF)

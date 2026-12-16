@@ -13,8 +13,8 @@ android {
         applicationId = "app.zdes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
 
         // Адрес бэкенда. На эмуляторе 10.0.2.2 — это localhost машины-хоста.
         // Для телефона в той же сети подставьте IP компьютера: http://192.168.x.x:8000

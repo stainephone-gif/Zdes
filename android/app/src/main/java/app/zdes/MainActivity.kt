@@ -56,7 +56,7 @@ fun App(vm: AppViewModel = viewModel()) {
 
             is Screen.Candidates -> CandidatesScreen(
                 items = screen.items,
-                onPick = { person, plaque -> vm.openPerson(person, plaque) },
+                onPick = { person, plaque -> vm.openPerson(person, plaque, gallery = screen.gallery) },
                 onNone = { vm.toCamera() },
             )
 

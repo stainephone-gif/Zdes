@@ -208,10 +208,7 @@ def person_row(person: wikidata.Person) -> dict:
 
 
 def _residence_years(parsed) -> tuple[int, int] | None:
-    years = sorted(y for y in parsed.years if 1600 < y < 2030)
-    if len(years) >= 2 and parsed.relation in (None, 'lived', 'worked'):
-        return years[0], years[-1]
-    return None
+    return parsed.period if parsed.relation in ('lived', 'lived_worked') else None
 
 
 def run_import(conn, bbox, *, fetchers=None, search_limit=6) -> Report:
@@ -298,7 +295,7 @@ def run_import(conn, bbox, *, fetchers=None, search_limit=6) -> Report:
             'osm_id': plaque.osm_id, 'person_id': person_id,
             'inscription': plaque.inscription, 'lat': plaque.lat, 'lon': plaque.lon,
             'relation_type': parsed.relation,
-            'relation_years': f'{residence[0]}–{residence[1]}' if residence else None,
+            'relation_years': parsed.period_label,
             'installed_year': plaque.installed_year,
             'resolution': resolution, 'match_score': score, 'status': 'draft',
         })

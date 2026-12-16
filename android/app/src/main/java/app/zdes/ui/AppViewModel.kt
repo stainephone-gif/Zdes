@@ -25,7 +25,7 @@ sealed interface Screen {
     data object Collection : Screen
     data object Camera : Screen
     data class Processing(val stage: String) : Screen
-    data class Candidates(val items: List<PlaqueBrief>) : Screen
+    data class Candidates(val items: List<PlaqueBrief>, val gallery: Boolean) : Screen
     data class Person(val card: PersonCard) : Screen
     data class Nearby(val items: List<PlaqueBrief>, val note: String?) : Screen
     data class Failure(val message: String, val note: String?) : Screen
@@ -39,6 +39,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val stack: StateFlow<List<Screen>> = _stack.asStateFlow()
 
     val current: Screen get() = _stack.value.last()
+
+    init {
+        app.getSharedPreferences("server", Context.MODE_PRIVATE).getString("url", null)?.let {
+            Api.configure(it)
+        }
+    }
 
     private var loading: Job? = null
     private val prefs = app.getSharedPreferences("finds", Context.MODE_PRIVATE)
@@ -82,28 +88,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _stack.value = listOf(Screen.Camera)
     }
 
-    fun recognize(photo: ByteArray, contribute: Boolean) {
+    fun recognize(photo: ByteArray, contribute: Boolean, gallery: Boolean) {
         push(Screen.Processing(if (contribute) "Читаю доску и ищу источники" else "Читаю доску"))
         loading = viewModelScope.launch {
-            val location = DeviceLocation.last(getApplication(), refresh = contribute)
+            val location = if (gallery) null else DeviceLocation.last(getApplication(), refresh = contribute)
             runCatching {
                 withContext(Dispatchers.IO) {
-                    Api.recognize(photo, location, contribute)
+                    Api.recognize(photo, location, contribute && !gallery)
                 }
             }.onSuccess { response ->
-                when (response.status) {
-                    "matched" -> {
-                        val personId = response.candidates.firstOrNull()?.person?.id
-                        if (personId == null) {
-                            replace(Screen.Failure("Не удалось определить человека", response.coverageNote))
-                        } else {
-                            replace(Screen.Processing("Собираю материалы"))
-                            openPerson(personId, response.candidates.first().plaqueId, replaceCurrent = true)
-                        }
+                val first = response.candidates.firstOrNull()
+                val personId = first?.person?.id
+                when {
+                    response.status == "matched" && first != null && personId != null -> {
+                        replace(Screen.Processing("Собираю материалы"))
+                        openPerson(personId, first.plaqueId, replaceCurrent = true, gallery = gallery)
                     }
-                    "ambiguous" -> replace(Screen.Candidates(response.candidates))
+                    response.status == "ambiguous" -> replace(Screen.Candidates(response.candidates, gallery))
                     else -> replace(
-                        Screen.Failure("Не удалось определить человека", response.coverageNote)
+                        Screen.Failure(
+                            "Нет уверенного совпадения",
+                            listOfNotNull(
+                                response.ocrText?.takeIf { it.isNotBlank() }?.take(350),
+                                if (gallery) "Фото из галереи можно искать в каталоге. " +
+                                    "Чтобы добавить место, сфотографируйте доску на месте." else response.coverageNote,
+                            ).joinToString("\n\n"),
+                        )
                     )
                 }
             }.onFailure { error ->
@@ -113,10 +123,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openPerson(personId: Int, plaqueId: Int? = null, replaceCurrent: Boolean = false) {
+    fun openPerson(personId: Int, plaqueId: Int? = null, replaceCurrent: Boolean = false, gallery: Boolean = false) {
         if (!replaceCurrent) push(Screen.Processing("Открываю"))
         loading = viewModelScope.launch {
-            val location = DeviceLocation.last(getApplication())
+            val location = if (gallery) null else DeviceLocation.last(getApplication())
             runCatching {
                 withContext(Dispatchers.IO) {
                     Api.person(personId, location?.latitude, location?.longitude, plaqueId)

@@ -13,12 +13,12 @@ import httpx
 from fastapi import FastAPI, Form, HTTPException, UploadFile, File
 from fastapi.responses import JSONResponse
 
-from . import db, discovery, research
+from . import db, discovery, questions, research
 from .matcher import (THRESHOLD_AMBIGUOUS, THRESHOLD_AUTO, Candidate,
                       MIN_MARGIN, parse_inscription, rank)
 
 DB_PATH = os.getenv('ZDES_DB', str(db.DEFAULT_DB))
-OCR_ENGINE = os.getenv('ZDES_OCR', 'claude')
+OCR_ENGINE = os.getenv('ZDES_OCR', 'gigachat')
 # Отладочный вход: позволяет прислать текст надписи вместо фотографии.
 # Нужен, чтобы проверять сопоставление и клиент без камеры. В проде выключен.
 ALLOW_TEXT_INPUT = os.getenv('ZDES_DEBUG_TEXT') == '1'
@@ -37,7 +37,7 @@ CONFIG = {
 }
 
 DISCOVERY = os.getenv('ZDES_DISCOVERY') == '1'
-app = FastAPI(title='Zdes API', version='0.2')
+app = FastAPI(title='Zdes API', version='0.3')
 log = logging.getLogger(__name__)
 
 
@@ -83,7 +83,8 @@ def _person_row(c, person_id):
 
 @app.get('/v1/config')
 def get_config():
-    return {**CONFIG, 'discovery': DISCOVERY}
+    return {**CONFIG, 'discovery': DISCOVERY, 'ocr_engine': OCR_ENGINE,
+            'questions': bool(os.getenv('GIGACHAT_CREDENTIALS'))}
 
 
 @app.get('/health')
@@ -186,6 +187,8 @@ def person_card(person_id: int, lat: float | None = None, lon: float | None = No
 
     return {
         'id': person['id'],
+        'can_ask': bool(os.getenv('GIGACHAT_CREDENTIALS')) and not review
+                   and (story is not None or person['description_status'] == 'verified'),
         'full_name': person['full_name'],
         'years': _years_label(person),
         'occupation': person['occupation'],
@@ -229,6 +232,7 @@ def recognize(
     contribute: bool = Form(False),
 ):
     started = time.monotonic()
+    hint, single = None, True
 
     if text is not None and ALLOW_TEXT_INPUT:
         ocr_text, engine_name = text, 'debug-text'
@@ -256,6 +260,9 @@ def recognize(
         ocr_text = result.structured.get('full_text', result.text)
         if result.structured.get('legible') is False:
             ocr_text = ''
+        if OCR_ENGINE == 'gigachat' and 'single_subject' in result.structured:
+            single = result.structured['single_subject']
+            hint = result.structured.get('name', '')
         engine_name = OCR_ENGINE
     else:
         raise HTTPException(400, 'нужна фотография')
@@ -283,8 +290,9 @@ def recognize(
 
         precise = (lat is not None and lon is not None and accuracy is not None
                    and accuracy <= 30)
-        name = research.plaque_name(ocr_text)
-        relation = parse_inscription(ocr_text).relation
+        name = research.plaque_name(ocr_text, hint) if single else None
+        parsed = parse_inscription(ocr_text)
+        relation = parsed.relation
         can_add = DISCOVERY and contribute and precise and name and relation
         candidates, by_id = [], {}
         for distance, row in found:
@@ -301,10 +309,13 @@ def recognize(
                     plaque_id=key, surname=person['surname'] or person['full_name'],
                     birth_year=person['birth_year'], death_year=person['death_year'],
                     distance_m=distance,
+                    exact_name=bool(name and research.name_key(name) == research.name_key(person['full_name'])),
                 ))
                 by_id[key] = (row, person, distance)
 
         status, scored = rank(ocr_text, candidates, radius_m=radius)
+        if status == 'matched' and not single:
+            status = 'ambiguous'
         items = []
         for score, cand in scored[:3]:
             row, person, distance = by_id[cand.plaque_id]
@@ -316,7 +327,7 @@ def recognize(
         note = CONFIG['coverage_note']
         if status == 'not_found' and can_add:
             try:
-                result = discovery.discover(c, name, lat, lon, relation)
+                result = discovery.discover(c, name, lat, lon, relation, parsed.period_label)
                 if not result:
                     note = 'Не удалось однозначно подтвердить имя и место. Доска не добавлена.'
                 if result:
@@ -327,7 +338,7 @@ def recognize(
                     status = 'matched'
             except discovery.Busy:
                 note = 'Карточка уже создаётся. Попробуйте ещё раз через несколько секунд.'
-            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as error:
+            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError, OSError) as error:
                 log.warning('Discovery failed: %s', type(error).__name__)
                 note = 'Не удалось проверить источники или подготовить текст. Попробуйте позже.'
         elif status == 'not_found' and contribute and not DISCOVERY:
@@ -354,3 +365,17 @@ def recognize(
         # именно там пользователю нужно объяснение, а не пустой экран.
         'coverage_note': note if status == 'not_found' else None,
     })
+
+
+@app.post('/v1/person/{person_id}/ask')
+def ask(person_id: int, request: questions.AskRequest):
+    card = person_card(person_id, plaque_id=request.plaque_id)
+    if card['card_status'] in ('needs_review', 'unverified'):
+        return questions.NO_DATA
+    with closing(conn()) as c:
+        sources = questions.materials(c, card)
+    try:
+        return questions.answer(card['full_name'], sources, request)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+        log.warning('Question failed: %s', type(exc).__name__)
+        raise HTTPException(503, 'Ответы временно недоступны') from None

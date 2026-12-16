@@ -273,9 +273,31 @@ class ClaudeEngine(Engine):
         )
 
 
+
+class GigaChatEngine(Engine):
+    name = 'gigachat'
+
+    def available(self):
+        if not os.getenv('GIGACHAT_CREDENTIALS'):
+            return 'нужен GIGACHAT_CREDENTIALS на сервере'
+        return None
+
+    def read(self, path):
+        from . import gigachat
+        start = time.monotonic()
+        try:
+            image = gigachat.jpeg_for_ocr(path)
+            data = gigachat.client().transcribe(image)
+        except Exception as error:
+            return OcrResult('', int((time.monotonic() - start) * 1000),
+                             error=type(error).__name__)
+        return OcrResult(data['full_text'], int((time.monotonic() - start) * 1000),
+                         structured=data)
+
+
 ENGINES = {
     e.name: e for e in (
-        PaddleEngine(), TesseractEngine(), YandexEngine(),
+        GigaChatEngine(), PaddleEngine(), TesseractEngine(), YandexEngine(),
         GoogleVisionEngine(), ClaudeEngine(),
     )
 }

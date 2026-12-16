@@ -78,6 +78,36 @@ class Parsed:
     words: list[str]
     years: list[int]
     relation: str | None
+    period: tuple[int, int] | None = None
+
+    @property
+    def period_label(self):
+        return f'{self.period[0]}–{self.period[1]}' if self.period else None
+
+
+# На доске может быть несколько диапазонов, включая годы жизни и войны.
+# Сохраняем срок только при явной связи с домом или глаголом.
+_DATE = r'(?:1[6-9]\d{2}|20[0-2]\d)'
+_PERIOD = re.compile(
+    rf'\b(?:С\s+({_DATE})\s+(?:ГОДА\s+)?ПО\s+({_DATE})\b'
+    rf'|В\s+({_DATE})\s*[-—–]\s*({_DATE})\s+(?:ГОДАХ|ГГ)\b)'
+)
+
+
+def location_period(upper, relation):
+    if relation not in ('lived', 'worked', 'lived_worked'):
+        return None
+    spans = []
+    for match in _PERIOD.finditer(upper):
+        before = upper[:match.start()].rstrip(' ,.')
+        after = upper[match.end():].lstrip(' ,.')
+        if not (re.search(r'\b(?:ДОМЕ|ЗДАНИИ|ЗДЕСЬ|ЖИЛА?|РАБОТАЛА?)$', before)
+                or re.match(r'(?:(?:ГОДУ?|ГГ)\.?\s+)?(?:ЖИЛА?|РАБОТАЛА?)\b', after)):
+            continue
+        a, b = [int(val) for val in match.groups() if val]
+        if a <= b:
+            spans.append((a, b))
+    return spans[0] if len(spans) == 1 else None
 
 
 def parse_inscription(text: str) -> Parsed:
@@ -96,7 +126,13 @@ def parse_inscription(text: str) -> Parsed:
          if tokens.intersection(markers)),
         None,
     )
-    return Parsed(words=words, years=years, relation=relation)
+    if tokens.intersection(RELATION_MARKERS['lived']) and tokens.intersection(RELATION_MARKERS['worked']):
+        relation = 'lived_worked'
+    elif not relation and tokens.intersection({'ОКОНЧИЛ', 'ОКОНЧИЛА', 'УЧИЛСЯ', 'УЧИЛАСЬ'}):
+        relation = 'studied'
+    elif not relation and re.search(r'ПОСЛЕДНИЙ\s+(?:МОСКОВСКИЙ\s+)?АДРЕС', upper):
+        relation = 'last_address'
+    return Parsed(words, years, relation, location_period(upper, relation))
 
 
 @dataclass
@@ -106,6 +142,7 @@ class Candidate:
     birth_year: int | None = None
     death_year: int | None = None
     distance_m: float = 0.0
+    exact_name: bool = False
 
 
 # Веса подобраны так, чтобы фамилия решала, а гео и годы подтверждали.
@@ -121,11 +158,15 @@ def score(parsed: Parsed, cand: Candidate, radius_m: float = 75.0) -> float:
     name = best_substring_similarity(cand.surname, parsed.words)
     geo = max(0.0, 1.0 - cand.distance_m / radius_m)
     cand_years = [y for y in (cand.birth_year, cand.death_year) if y]
-    if parsed.years and cand_years:
-        years = len(set(parsed.years) & set(cand_years)) / len(cand_years)
+    # Годы проживания не являются отрицательным сигналом о датах жизни.
+    identity_years = set(parsed.years) - set(parsed.period or ())
+    if identity_years and cand_years:
+        years = len(identity_years & set(cand_years)) / len(cand_years)
     else:
         years = 0.5  # нет данных — не штрафуем и не поощряем
-    return W_NAME * name + W_GEO * geo + W_YEARS * years
+    score = W_NAME * name + W_GEO * geo + W_YEARS * years
+    # Сохраняем конкуренцию адресов и полных тёзок через MIN_MARGIN.
+    return max(score, 0.85) if cand.exact_name else score
 
 
 def rank(text: str, candidates: list[Candidate], radius_m: float = 75.0):
