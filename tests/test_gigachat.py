@@ -14,7 +14,7 @@ import httpx
 from PIL import Image
 from fastapi.testclient import TestClient
 
-from zdes import api, db, gigachat, research, wikidata
+from zdes import api, db, gigachat, ocr, research, wikidata
 from zdes.matcher import parse_inscription
 from tools.review_card import review
 
@@ -100,6 +100,25 @@ class ClientTests(unittest.TestCase):
             self.assertTrue(data.startswith(b'\xff\xd8'))
             self.assertNotIn(b'never-share', data)
 
+    def test_failed_upload_is_private_and_removed(self):
+        seen = []
+
+        def read(path):
+            image = Path(path)
+            self.assertEqual(image.name, 'plaque.webp')
+            self.assertEqual(image.read_bytes(), b'example')
+            seen.append(image)
+            return ocr.OcrResult('', 0, error='refused')
+
+        self.enterContext(patch.object(api, 'OCR_ENGINE', 'gigachat'))
+        self.enterContext(patch.dict(os.environ, GIGACHAT_CREDENTIALS='fake-key'))
+        self.enterContext(patch.object(ocr.ENGINES['gigachat'], 'read', side_effect=read))
+        t = self.enterContext(TestClient(api.app))
+        result = t.post('/v1/recognize', files={'image': ('personal.WEBP', b'example')})
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0].parent.exists())
+
     def test_http_round_trip_question_uses_exact_source_and_does_not_write(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(tmp) / 'zdes.db'
@@ -156,6 +175,7 @@ class InscriptionTests(unittest.TestCase):
             ('Здесь жил и работал художник. 1858–1923', 'lived_worked', None),
             ('В этом доме в 1937–1941 годах жил и работал художник', 'lived_worked', '1937–1941'),
             ('В этом здании с 1925 года по 1929 год работал', 'worked', '1925–1929'),
+            ('В этом здании\nс 1949 по 1975 год\nпредседателем исполкома работала', 'worked', '1949–1975'),
             ('Окончил в 1940 году размещавшийся в этом здании институт', 'studied', None),
             ('Последний московский адрес поэта. 8 августа 1941 года', 'last_address', None),
             ('Жил в этом доме с 1990 по 1980 год', 'lived', None),

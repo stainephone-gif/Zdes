@@ -99,8 +99,8 @@ def location_period(upper, relation):
         return None
     spans = []
     for match in _PERIOD.finditer(upper):
-        before = upper[:match.start()].rstrip(' ,.')
-        after = upper[match.end():].lstrip(' ,.')
+        before = upper[:match.start()].rstrip(' ,.\t\r\n')
+        after = upper[match.end():].lstrip(' ,.\t\r\n')
         if not (re.search(r'\b(?:ДОМЕ|ЗДАНИИ|ЗДЕСЬ|ЖИЛА?|РАБОТАЛА?)$', before)
                 or re.match(r'(?:(?:ГОДУ?|ГГ)\.?\s+)?(?:ЖИЛА?|РАБОТАЛА?)\b', after)):
             continue

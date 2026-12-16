@@ -5,8 +5,8 @@ fastapi>=0.115
 uvicorn[standard]>=0.30
 python-multipart>=0.0.9
 
-# Распознавание — ставится по выбору, см. docs/04-ADR-001-raspoznavanie.md
+# Подготовка снимков для GigaChat, см. docs/08-ADR-003-gigachat.md
 pillow>=11.3         # JPEG, PNG и WebP для GigaChat Vision
 # anthropic           # только для сравнения старого адаптера OCR
-# paddlepaddle ; paddleocr    # основной движок, ставится отдельно
+# paddlepaddle ; paddleocr    # локальная альтернатива
 # pytesseract ; pillow        # локальная альтернатива

@@ -8,6 +8,7 @@ import tempfile
 import time
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Form, HTTPException, UploadFile, File
@@ -250,11 +251,15 @@ def recognize(
         if len(payload) > 8 * 1024 * 1024:
             raise HTTPException(413, 'изображение слишком большое')
 
-        suffix = '.png' if image.filename and image.filename.endswith('.png') else '.jpg'
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-            tmp.write(payload)
-            tmp.flush()
-            result = engine.read(tmp.name)
+        suffix = Path(image.filename or '').suffix.lower()
+        if suffix not in {'.webp', '.png', '.jpeg', '.jpg'}:
+            suffix = '.jpg'
+        # В Windows нельзя повторно открыть NamedTemporaryFile с удалением при закрытии.
+        # Передаём движку закрытый файл со служебным именем в отдельной папке.
+        with tempfile.TemporaryDirectory(prefix='zdes-') as directory:
+            path = Path(directory) / ('plaque' + suffix)
+            path.write_bytes(payload)
+            result = engine.read(str(path))
         if result.error:
             raise HTTPException(503, 'распознавание не удалось')
         ocr_text = result.structured.get('full_text', result.text)
