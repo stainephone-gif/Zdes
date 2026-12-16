@@ -45,3 +45,6 @@ ground_truth.csv
 .env.*
 !.env.example
 library-read-*/
+
+Zdes_*.json
+Zdes_*photos.csv
