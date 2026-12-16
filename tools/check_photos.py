@@ -38,6 +38,7 @@ def run(args):
         results.append({'file': row['file'], 'surname': row['surname'], 'top': top,
                         'status': 'error' if error else status,
                         'correct_auto': int(status == 'matched' and top == row['surname'])})
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open('w', encoding='utf-8-sig', newline='') as output:
         writer = csv.DictWriter(output, fieldnames=results[0])
         writer.writeheader()
