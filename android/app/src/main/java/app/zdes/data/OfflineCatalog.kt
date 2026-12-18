@@ -37,7 +37,15 @@ data class LocalHit(val plaque: LocalPlaque, val meters: Int?, val score: Int = 
 data class LocalResults(
     val hits: List<LocalHit>, val message: String, val match: LocalPlaque? = null,
     val sample: String? = null,
+    val fromPhoto: Boolean = false,
 )
+
+// Rank before filtering. Even a runner-up below the display threshold matters for confidence.
+internal fun photoCandidates(ranked: List<LocalHit>): List<LocalHit> {
+    val first = ranked.firstOrNull() ?: return emptyList()
+    val threshold = max(8, (first.score + 1) / 2)
+    return ranked.take(3).takeWhile { it.score >= threshold }
+}
 
 // Упаковка и чтение не требуют подключения. Отсутствие точки у записи допустимо для галереи.
 private fun bundledCatalog(context: Context): (() -> InputStream)? {
@@ -201,7 +209,8 @@ class OfflineCatalog(
         // Extract once. GPS orders comparisons but contributes no votes to a visual match.
         val sample = describe(photo)
         if (!PlaqueVision.valid(sample)) {
-            return LocalResults(near.ifEmpty { all() }, "Мало деталей. Снимите ближе или найдите по надписи.")
+            return LocalResults(emptyList(), "Мало деталей. Снимите доску ближе или найдите её по надписи.",
+                fromPhoto = true)
         }
         val scores = mutableMapOf<String, Int>()
         suspend fun compare(plaque: LocalPlaque) {
@@ -226,31 +235,37 @@ class OfflineCatalog(
             // disambiguate two different plaques, even if one is close to the phone.
             if (best != null && local.first().score >= 16 &&
                 pack.items.none { it.key != best.key && it.features == best.features }) {
-                return LocalResults(local, "Совпадение по фото в радиусе $radius м", best)
+                return LocalResults(local.take(1), "Совпадение по фото в радиусе $radius м", best, fromPhoto = true)
             }
         }
 
         // Unknown position, gallery, absent references, weak or ambiguous local result.
         // No 64-reference cutoff. Keep only integer scores, with cancellation between comparisons.
         for (p in pack.items) compare(p)
-        val nearKeys = near.mapTo(hashSetOf()) { it.plaque.key }
-        val candidates = if (near.isEmpty()) all() else near + pack.items
-            .filterNot { it.key in nearKeys }.map { LocalHit(it, null) }
-        val full = ranked(candidates)
-        val match = winner(full)
+        // Construct search text only for the few records actually shown. The score
+        // comparison still covers the full catalog, including ties away from the GPS fix.
+        val nearbyByKey = near.associateBy { it.plaque.key }
+        val leaders = pack.items.asSequence()
+            .filter { (scores[it.key] ?: 0) > 0 }
+            .sortedWith(compareByDescending<LocalPlaque> { scores.getValue(it.key) }
+                .thenBy { nearbyByKey[it.key]?.meters ?: Int.MAX_VALUE })
+            .take(3)
+            .map { LocalHit(it, nearbyByKey[it.key]?.meters, scores.getValue(it.key)) }
+            .toList()
+        val match = winner(leaders)
         if (match != null) {
-            val message = if (gps != null && match.key !in nearKeys)
+            val message = if (gps != null && match.key !in nearbyByKey)
                 "Доска найдена по фото за пределами радиуса $radius м"
             else "Совпадение по фото в каталоге"
-            return LocalResults(full, message, match)
+            return LocalResults(leaders.take(1), message, match, fromPhoto = true)
         }
+        val hits = photoCandidates(leaders)
         val message = when {
-            scores.isEmpty() -> "В каталоге пока нет фотоэталонов. Выберите по надписи."
-            full.first().score >= 8 -> "Есть похожие доски. Сверьте имя и адрес."
-            near.isNotEmpty() -> "Точного совпадения нет. Сначала показаны доски рядом."
-            else -> "Проверены все фотоэталоны. Попробуйте найти по надписи."
+            hits.isNotEmpty() -> "Сверьте имя и адрес с надписью на доске."
+            scores.isEmpty() -> "В каталоге пока нет фотоэталонов. Найдите доску по надписи."
+            else -> "Снимите доску крупнее или найдите её по имени и адресу."
         }
-        val hits = if (near.isNotEmpty() && full.first().score < 8) candidates else full
-        return LocalResults(hits, message, sample = Base64.encodeToString(sample, Base64.NO_WRAP))
+        return LocalResults(hits, message, sample = Base64.encodeToString(sample, Base64.NO_WRAP),
+            fromPhoto = true)
     }
 }

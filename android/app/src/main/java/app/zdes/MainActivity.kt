@@ -49,7 +49,8 @@ fun App(vm: AppViewModel = viewModel()) {
 
             is Screen.LocalList -> OfflineList(screen.data, vm::localDetail,
                 { vm.localSearch(true) }, vm::toCamera)
-            is Screen.LocalCard -> OfflineCard(screen, vm::changeReference, { vm.back() }, vm::toCamera)
+            is Screen.LocalCard -> OfflineCard(screen, vm::changeReference, { vm.back() }, vm::toCamera,
+                { vm.localSearch(true) })
 
             is Screen.Collection -> CollectionScreen(
                 items = finds,

@@ -5,6 +5,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -29,18 +33,20 @@ fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int, Int) -> Unit, onNon
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
     ) {
-        Text("Кажется, это…", style = MaterialTheme.typography.headlineMedium)
+        var index by rememberSaveable { mutableStateOf(0) }
+        Text(if (items.isEmpty()) "Доска не распознана" else "Это та доска?",
+            style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(4.dp))
         Text(
-            "Не уверен до конца — выберите верного человека",
+            "Сверьте результат с надписью на доске.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(16.dp))
-        items.forEach { item ->
+        items.getOrNull(index)?.let { item ->
             val person = item.person
             CardRow(
-                title = person?.fullName ?: "Без имени",
+                title = person?.fullName ?: item.inscription.orEmpty().take(80).ifEmpty { "Без имени" },
                 subtitle = listOfNotNull(
                     person?.years,
                     item.distanceM?.let { "$it м отсюда" },
@@ -49,7 +55,10 @@ fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int, Int) -> Unit, onNon
             )
         }
         Spacer(Modifier.height(12.dp))
-        TextButton(onClick = onNone) { Text("Ничего из этого") }
+        if (items.size > 1) TextButton(onClick = { index = (index + 1) % items.size }) {
+            Text("Другой вариант")
+        }
+        TextButton(onClick = onNone) { Text("Снять ещё раз") }
     }
 }
 
