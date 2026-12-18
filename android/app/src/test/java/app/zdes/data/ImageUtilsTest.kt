@@ -1,5 +1,7 @@
 package app.zdes.data
 
+import app.zdes.ui.Screen
+import app.zdes.ui.destination
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -27,13 +29,13 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ImageUtilsTest {
-    private fun jpeg(w: Int, h: Int, seed: Long = 2026): ByteArray {
+    private fun jpeg(w: Int, h: Int, seed: Long = 2026, rectangles: Int = 150): ByteArray {
         val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)
         canvas.drawColor(Color.BLACK)
         val paint = Paint().apply { color = Color.WHITE }
         val rng = Random(seed)
-        repeat(150) {
+        repeat(rectangles) {
             val x = rng.nextInt(w - 40).toFloat()
             val y = rng.nextInt(h - 40).toFloat()
             canvas.drawRect(x, y, x + 5 + rng.nextInt(30), y + 5 + rng.nextInt(30), paint)
@@ -82,7 +84,8 @@ class ImageUtilsTest {
             val farAway = fix(56.0, 38.0)
             runBlocking {
                 val trial = catalog.find(gallery, null)
-                val item = trial.hits.single().plaque
+                assertTrue(trial.fromPhoto && trial.hits.isEmpty())
+                val item = catalog.find(null, null).hits.single().plaque
                 catalog.updateReference(item, requireNotNull(trial.sample))
                 assertNull(catalog.find(null, farAway).hits.firstOrNull())
                 assertEquals(item.key, catalog.find(camera, farAway).match?.key)
@@ -114,7 +117,8 @@ class ImageUtilsTest {
             runBlocking {
                 val frame = ImageUtils.prepare(jpeg(480, 640), 0)
                 val trial = catalog.find(frame, null)
-                assertEquals(entry, trial.hits.single().plaque)
+                assertTrue(trial.hits.isEmpty())
+                assertNotNull(trial.sample)
                 assertEquals(entry, catalog.find(null, fix()).hits.single().plaque)
                 assertEquals(1, opens)
                 val saved = catalog.updateReference(entry, requireNotNull(trial.sample))
@@ -168,6 +172,17 @@ class ImageUtilsTest {
         assertFalse(DeviceLocation.usable(fix().apply { latitude = 99.0 }))
     }
 
+    @Test fun photoReviewNeverIncludesTheUnrelatedTail() {
+        fun choices(vararg scores: Int) = photoCandidates(scores.mapIndexed { i, score ->
+            LocalHit(LocalPlaque("$i", "Имя", "Адрес", "Текст", "Источник"), null, score)
+        }).map { it.score }
+        assertTrue(choices().isEmpty())
+        assertTrue(choices(7, 6, 3, 0).isEmpty())
+        assertEquals(listOf(10), choices(10, 6, 2))
+        assertEquals(listOf(40, 22), choices(40, 22, 8, 1))
+        assertEquals(listOf(18, 15, 14), choices(18, 15, 14, 13, 10))
+    }
+
     @Test fun localFirstAndAutomaticWidening() {
         val context = RuntimeEnvironment.getApplication()
         val catalog = OfflineCatalog(context)
@@ -193,21 +208,43 @@ class ImageUtilsTest {
                 val remote = catalog.find(secondFrame, fix())
                 assertEquals("b", remote.match?.key)
                 assertEquals(other.lat, remote.match?.lat)
+                assertEquals(listOf("b"), remote.hits.map { it.plaque.key })
+                val card = remote.destination() as Screen.LocalCard
+                assertTrue(card.direct)
+                assertEquals("b", card.plaque.key)
+                assertNull(card.sample)
                 assertEquals("b", catalog.find(secondFrame, null).match?.key)
                 assertEquals("b", catalog.find(secondFrame, fix().apply { accuracy = 300f }).match?.key)
                 assertEquals("b", catalog.find(secondFrame, fix().apply { elapsedRealtimeNanos = 0 }).match?.key)
                 install(listOf(first, b))
                 assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
-                install(listOf(a, other.copy(features = a.features)))
-                assertNull(catalog.find(frame, fix()).match)
+                install(listOf(a, other.copy(features = a.features), first.copy(key = "no-ref")))
+                val ambiguous = catalog.find(frame, fix())
+                assertNull(ambiguous.match)
+                assertTrue(ambiguous.destination() is Screen.LocalList)
+                assertTrue(ambiguous.fromPhoto)
+                assertEquals(listOf("a", "b"), ambiguous.hits.map { it.plaque.key })
+                assertEquals(3, catalog.find(null, null).hits.size)
                 install(listOf(a, b.copy(lat = a.lat, lon = a.lon)))
                 assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
                 assertEquals(2, catalog.find(null, fix()).hits.size)
+                assertEquals("b", catalog.find(secondFrame, fix()).hits.single().plaque.key)
+                assertEquals("a", catalog.find(frame, null).hits.single().plaque.key)
+                val blank = jpeg(480, 640, rectangles = 0)
+                val low = catalog.find(blank, fix())
+                assertTrue(low.fromPhoto && low.hits.isEmpty())
+                assertNull(low.sample)
+                assertNull(low.match)
                 val dummy = Base64.encodeToString(ByteArray(160), Base64.NO_WRAP)
                 val many = (1..65).map { first.copy(key = "item/$it", features = dummy) }
                 install(many + b.copy(lat = null, lon = null))
                 assertEquals("b", catalog.find(secondFrame, null).match?.key)
                 assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
+                install(many + first)
+                val unknown = catalog.find(frame, null)
+                assertTrue(unknown.hits.isEmpty())
+                assertNotNull(unknown.sample)
+                assertEquals(66, catalog.find(null, null).hits.size)
             }
         } finally {
             catalog.remove()

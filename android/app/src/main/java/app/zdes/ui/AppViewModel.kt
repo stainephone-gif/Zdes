@@ -33,6 +33,7 @@ sealed interface Screen {
     data class LocalList(val data: LocalResults) : Screen
     data class LocalCard(
         val plaque: LocalPlaque, val sample: String?, val busy: Boolean = false, val note: String? = null,
+        val direct: Boolean = false,
     ) : Screen
     data class Processing(val stage: String) : Screen
     data class Candidates(val items: List<PlaqueBrief>, val gallery: Boolean) : Screen
@@ -40,6 +41,10 @@ sealed interface Screen {
     data class Nearby(val items: List<PlaqueBrief>, val note: String?) : Screen
     data class Failure(val message: String, val note: String?) : Screen
 }
+
+// A recognized plaque replaces the busy screen. No catalog sits underneath it.
+internal fun LocalResults.destination(): Screen =
+    match?.let { Screen.LocalCard(it, null, direct = true) } ?: Screen.LocalList(this)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -133,22 +138,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun changeReference() {
         val card = current as? Screen.LocalCard ?: return
-        val list = _stack.value.dropLast(1).lastOrNull() as? Screen.LocalList ?: return
+        val list = _stack.value.dropLast(1).lastOrNull() as? Screen.LocalList
+        if (!card.direct && list == null) return
         if (card.busy || (!card.plaque.personal && card.sample == null)) return
         val sample = if (card.plaque.personal) null else card.sample
         replace(card.copy(busy = true, note = null))
         loading = viewModelScope.launch {
             try {
                 val updated = withContext(Dispatchers.IO) { catalog.updateReference(card.plaque, sample) }
-                val hits = list.data.hits.map {
-                    if (it.plaque.key == updated.key) it.copy(plaque = updated, score = 0) else it
-                }
                 val message = if (updated.personal) "Эталон сохранён на телефоне" else "Личный эталон удалён"
-                // Consume the sample, so returning to the list cannot assign it to another plaque.
-                _stack.value = _stack.value.dropLast(2) + listOf(
-                    Screen.LocalList(LocalResults(hits, "Досок в списке · ${hits.size}")),
-                    Screen.LocalCard(updated, null, note = message),
-                )
+                val detail = card.copy(plaque = updated, sample = null, busy = false, note = message)
+                if (card.direct || list == null) {
+                    replace(detail)
+                } else {
+                    val hits = list.data.hits.map {
+                        if (it.plaque.key == updated.key) it.copy(plaque = updated, score = 0) else it
+                    }
+                    // Consume the sample, so it cannot be assigned to two plaques.
+                    val data = list.data.copy(hits = hits, sample = null,
+                        message = if (list.data.fromPhoto) list.data.message else "Досок в списке · ${hits.size}")
+                    _stack.value = _stack.value.dropLast(2) + listOf(Screen.LocalList(data), detail)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 replace(card.copy(note = "Не удалось изменить эталон. Проверьте, нет ли повтора и свободно ли место. Лимит каталога 12 МБ."))
@@ -158,7 +168,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun localSearch(ignoreLocation: Boolean) {
         val pending = (current as? Screen.LocalList)?.data?.sample
-        if (current !is Screen.LocalList) push(Screen.Processing("Ищу на телефоне"))
+        if (current !is Screen.LocalList && current !is Screen.LocalCard) push(Screen.Processing("Ищу на телефоне"))
         else replace(Screen.Processing("Ищу на телефоне"))
         loading = viewModelScope.launch {
             try {
@@ -217,8 +227,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     replace(Screen.Failure("Нужен каталог на телефоне",
                         "Откройте «Каталог» и выберите файл JSON. Фото не отправлено."))
                 } else {
-                    replace(Screen.LocalList(local))
-                    local.match?.let { localDetail(it) }
+                    replace(local.destination())
                 }
                 return@launch
             }
@@ -236,7 +245,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         replace(Screen.Processing("Собираю материалы"))
                         openPerson(personId, first.plaqueId, replaceCurrent = true, gallery = gallery)
                     }
-                    response.status == "ambiguous" -> replace(Screen.Candidates(response.candidates, gallery))
+                    response.status == "ambiguous" -> replace(Screen.Candidates(response.candidates.take(3), gallery))
                     local != null -> replace(Screen.LocalList(local))
                     else -> replace(
                         Screen.Failure(

@@ -82,6 +82,10 @@ fun OfflineDialog(vm: AppViewModel, close: () -> Unit) {
 
 @Composable
 fun OfflineList(data: LocalResults, onPick: (LocalPlaque) -> Unit, all: () -> Unit, camera: () -> Unit) {
+    if (data.fromPhoto) {
+        PhotoReview(data, onPick, all, camera)
+        return
+    }
     var filter by rememberSaveable { mutableStateOf("") }
     val matches = remember(data, filter) {
         val words = searchWords(filter).split(' ').filter { it.isNotEmpty() }
@@ -110,7 +114,35 @@ fun OfflineList(data: LocalResults, onPick: (LocalPlaque) -> Unit, all: () -> Un
 }
 
 @Composable
-fun OfflineCard(card: Screen.LocalCard, changeReference: () -> Unit, back: () -> Unit, camera: () -> Unit) {
+private fun PhotoReview(data: LocalResults, onPick: (LocalPlaque) -> Unit, all: () -> Unit, camera: () -> Unit) {
+    var index by rememberSaveable { mutableStateOf(0) }
+    val candidate = data.hits.getOrNull(index) ?: data.hits.firstOrNull()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Text(if (candidate == null) "Доска не распознана" else "Это та доска?",
+            style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(8.dp))
+        Text(data.message)
+        Spacer(Modifier.height(18.dp))
+        if (candidate != null) {
+            Text(candidate.plaque.name, style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(8.dp))
+            Text(candidate.plaque.address, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { onPick(candidate.plaque) }) { Text("Открыть карточку") }
+            if (data.hits.size > 1) TextButton(onClick = { index = (index + 1) % data.hits.size }) {
+                Text("Другой вариант")
+            }
+        } else {
+            Button(onClick = camera) { Text("Снять ещё раз") }
+        }
+        OutlinedButton(onClick = all) { Text("Найти вручную") }
+        if (candidate != null) TextButton(onClick = camera) { Text("Снять ещё раз") }
+    }
+}
+
+@Composable
+fun OfflineCard(card: Screen.LocalCard, changeReference: () -> Unit, back: () -> Unit,
+                camera: () -> Unit, all: () -> Unit) {
     val p = card.plaque
     val browser = LocalUriHandler.current
     val portal = "https://data.mos.ru/opendata/2801"
@@ -164,7 +196,12 @@ fun OfflineCard(card: Screen.LocalCard, changeReference: () -> Unit, back: () ->
             if (linkError) Text("Не удалось открыть браузер")
         }
         Spacer(Modifier.height(16.dp))
-        OutlinedButton(onClick = back, enabled = !card.busy) { Text("К списку досок") }
-        TextButton(onClick = camera, enabled = !card.busy) { Text("Ещё снимок") }
+        if (card.direct) {
+            Button(onClick = camera, enabled = !card.busy) { Text("Ещё снимок") }
+            TextButton(onClick = all, enabled = !card.busy) { Text("Найти вручную") }
+        } else {
+            OutlinedButton(onClick = back, enabled = !card.busy) { Text("Назад") }
+            TextButton(onClick = camera, enabled = !card.busy) { Text("Ещё снимок") }
+        }
     }
 }
