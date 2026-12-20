@@ -21,6 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.History
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import app.zdes.BuildConfig
@@ -66,10 +70,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                 }
                 busy = false
                 if (photo != null) onPhoto(photo, false, true)
-                else android.widget.Toast.makeText(
-                    context, "Не удалось прочитать файл. Выберите изображение до 16 МБ.",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
+                else vm.readError(true, "Не удалось прочитать файл. Выберите изображение до 16 МБ.")
             }
         }
     }
@@ -115,7 +116,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
     }
 
     if (!hasCamera) {
-        PermissionExplainer(offline, { offlineDialog = true }, onCollection, { selectPhoto() }, { serverSettings = true }) {
+        PermissionExplainer(vm::history, offline, { offlineDialog = true }, onCollection, { selectPhoto() }, { serverSettings = true }) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
         return
@@ -157,10 +158,13 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
 
         Row(
             Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 8.dp),
+                .background(Color.Black.copy(alpha = 0.65f)).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(onClick = vm::history, enabled = !busy && !vm.installing) {
+                Icon(Icons.Default.History, contentDescription = "История", tint = Color.White)
+            }
             if (BuildConfig.DEBUG && !offline) {
                 IconButton(onClick = { serverSettings = true }, enabled = !busy && !vm.installing) {
                     Icon(Icons.Default.Settings, contentDescription = "Сервер", tint = Color.White)
@@ -279,9 +283,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                                         ByteArray(buffer.remaining()).also { buffer.get(it) } to image.imageInfo.rotationDegrees
                                     } catch (e: RuntimeException) {
                                         busy = false
-                                        android.widget.Toast.makeText(context,
-                                            "Камера не передала кадр. Выберите снимок из галереи.",
-                                            android.widget.Toast.LENGTH_LONG).show()
+                                        vm.readError(false, "Камера не передала кадр. Выберите снимок из галереи.")
                                         return
                                     } finally {
                                         image.close()
@@ -297,18 +299,13 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
                                         }
                                         busy = false
                                         if (prepared != null) onPhoto(prepared, contribute, false)
-                                        else android.widget.Toast.makeText(
-                                            context, "Не удалось обработать кадр камеры. Выберите фото из галереи.",
-                                            android.widget.Toast.LENGTH_LONG,
-                                        ).show()
+                                        else vm.readError(false, "Не удалось обработать кадр камеры. Выберите фото из галереи.")
                                     }
                                 }
 
                                 override fun onError(exception: ImageCaptureException) {
                                     busy = false
-                                    android.widget.Toast.makeText(context,
-                                        "Ошибка камеры ${exception.imageCaptureError}. Откройте камеру заново или выберите фото из галереи.",
-                                        android.widget.Toast.LENGTH_LONG).show()
+                                    vm.readError(false, "Ошибка камеры ${exception.imageCaptureError}. Откройте камеру заново или выберите фото из галереи.")
                                 }
                             },
                         )
@@ -337,6 +334,7 @@ fun CameraScreen(vm: AppViewModel, onPhoto: (ByteArray, Boolean, Boolean) -> Uni
 
 @Composable
 private fun PermissionExplainer(
+    onHistory: () -> Unit,
     offline: Boolean, onOffline: () -> Unit,
     onCollection: () -> Unit, onGallery: () -> Unit, onSettings: () -> Unit, onRequest: () -> Unit,
 ) {
@@ -344,7 +342,7 @@ private fun PermissionExplainer(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(32.dp),
+            .systemBarsPadding().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -360,6 +358,7 @@ private fun PermissionExplainer(
         Spacer(Modifier.height(24.dp))
         Button(onClick = onRequest) { Text("Разрешить") }
         TextButton(onClick = onGallery) { Text("Из галереи") }
+        TextButton(onClick = onHistory) { Text("История") }
         TextButton(onClick = onOffline) { Text("Каталог") }
         if (!offline) TextButton(onClick = onCollection) { Text("Мои находки") }
         if (BuildConfig.DEBUG) TextButton(onClick = onSettings) { Text("Сервер") }

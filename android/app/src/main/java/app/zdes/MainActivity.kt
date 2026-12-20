@@ -2,93 +2,71 @@ package app.zdes
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.activity.compose.BackHandler
 import app.zdes.ui.*
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { ZdesTheme { App() } }
+        setContent {
+            val vm: AppViewModel = viewModel()
+            val stack by vm.stack.collectAsState()
+            val current = stack.last()
+            val camera = current is Screen.Camera
+            SideEffect {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = !camera
+                bars.isAppearanceLightNavigationBars = !camera
+            }
+            BackHandler(enabled = stack.size > 1) { vm.back() }
+            if (camera) ZdesTheme {
+                CameraScreen(vm, vm::recognize, vm::openNearby, vm::collection)
+            } else FieldTheme {
+                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).systemBarsPadding()) {
+                    val locked = (current as? Screen.LocalCard)?.busy == true
+                    val showHistory = current !is Screen.History && current !is Screen.Entry &&
+                        current !is Screen.Processing && current !is Screen.Miss && !locked
+                    Masthead({ vm.back() }, { if (!locked) vm.toCamera() }, if (showHistory) vm::history else null)
+                    val saved = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                    var depth by remember { mutableIntStateOf(stack.size) }
+                    LaunchedEffect(stack.size) {
+                        for (i in (stack.size + 1)..depth) saved.removeState(i)
+                        depth = stack.size
+                    }
+                    saved.SaveableStateProvider(stack.size) {
+                        key(current::class) { Page(current, vm) }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun App(vm: AppViewModel = viewModel()) {
-    val stack by vm.stack.collectAsState()
-    val screen = stack.last()
+internal fun Page(screen: Screen, vm: AppViewModel) {
     val finds by vm.finds.collectAsState()
-
-    BackHandler(enabled = stack.size > 1) { vm.back() }
-
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .then(if (screen is Screen.Camera) Modifier else Modifier.systemBarsPadding()),
-    ) {
-        when (screen) {
-            is Screen.Camera -> CameraScreen(
-                vm = vm,
-                onPhoto = vm::recognize,
-                onCollection = vm::collection,
-                onNearby = vm::openNearby,
-            )
-
-            is Screen.LocalList -> OfflineList(screen.data, vm::localDetail,
-                { vm.localSearch(true) }, vm::toCamera)
-            is Screen.LocalCard -> OfflineCard(screen, vm::changeReference, { vm.back() }, vm::toCamera,
-                { vm.localSearch(true) })
-
-            is Screen.Collection -> CollectionScreen(
-                items = finds,
-                onPick = { vm.openPerson(it.personId, it.plaqueId) },
-                onRemove = vm::toggle,
-            )
-
-            is Screen.Processing -> ProcessingScreen(screen.stage)
-
-            is Screen.Candidates -> CandidatesScreen(
-                items = screen.items,
-                onPick = { person, plaque -> vm.openPerson(person, plaque, gallery = screen.gallery) },
-                onNone = { vm.toCamera() },
-            )
-
-            is Screen.Person -> PersonScreen(
-                card = screen.card,
-                finds = finds,
-                onToggle = vm::toggle,
-                onRelation = { relation ->
-                    // Пока умеем переходить только по связям к людям;
-                    // карточка места (S5) — следующий шаг.
-                    if (relation.toType == "person") vm.openPerson(relation.toId, relation.plaqueId)
-                },
-            )
-
-            is Screen.Nearby -> NearbyScreen(
-                items = screen.items,
-                note = screen.note,
-                onPick = { person, plaque -> vm.openPerson(person, plaque) },
-            )
-
-            is Screen.Failure -> FailureScreen(
-                message = screen.message,
-                note = screen.note,
-                onRetry = vm::toCamera,
-                onNearby = vm::openNearby,
-            )
-        }
+    when (screen) {
+        is Screen.Camera -> Unit
+        is Screen.LocalList -> OfflineList(screen, vm)
+        is Screen.LocalCard -> OfflineCard(screen, vm)
+        is Screen.History -> HistoryPage(vm)
+        is Screen.Entry -> EntryPage(vm, screen.id)
+        is Screen.Miss -> EntryPage(vm, requireNotNull(screen.attempt), screen.reason)
+        is Screen.Graph -> GraphPage(screen, vm)
+        is Screen.Collection -> CollectionScreen(finds, { vm.openPerson(it.personId, it.plaqueId) }, vm::toggle)
+        is Screen.Processing -> ProcessingScreen(screen.stage)
+        is Screen.Person -> PersonScreen(screen, vm, finds, vm::toggle)
+        is Screen.Nearby -> NearbyScreen(screen.items, screen.note) { person, plaque -> vm.openPerson(person, plaque) }
+        is Screen.Failure -> FailureScreen(screen.message, screen.note, vm::toCamera, vm::openNearby)
     }
 }

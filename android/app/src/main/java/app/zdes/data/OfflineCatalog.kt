@@ -40,13 +40,6 @@ data class LocalResults(
     val fromPhoto: Boolean = false,
 )
 
-// Rank before filtering. Even a runner-up below the display threshold matters for confidence.
-internal fun photoCandidates(ranked: List<LocalHit>): List<LocalHit> {
-    val first = ranked.firstOrNull() ?: return emptyList()
-    val threshold = max(8, (first.score + 1) / 2)
-    return ranked.take(3).takeWhile { it.score >= threshold }
-}
-
 // Упаковка и чтение не требуют подключения. Отсутствие точки у записи допустимо для галереи.
 private fun bundledCatalog(context: Context): (() -> InputStream)? {
     // Only inspect the APK directory here. Parse the large asset on the search dispatcher.
@@ -136,6 +129,10 @@ class OfflineCatalog(
         cached = pack
         return pack
     }
+
+    fun lookup(key: String) = read().items.find { it.key == key }
+
+    fun connections(item: LocalPlaque) = plaqueLinks(item, read().items)
 
     @Synchronized fun remove() {
         file.delete()
@@ -249,7 +246,7 @@ class OfflineCatalog(
             .filter { (scores[it.key] ?: 0) > 0 }
             .sortedWith(compareByDescending<LocalPlaque> { scores.getValue(it.key) }
                 .thenBy { nearbyByKey[it.key]?.meters ?: Int.MAX_VALUE })
-            .take(3)
+            .take(2)
             .map { LocalHit(it, nearbyByKey[it.key]?.meters, scores.getValue(it.key)) }
             .toList()
         val match = winner(leaders)
@@ -259,13 +256,12 @@ class OfflineCatalog(
             else "Совпадение по фото в каталоге"
             return LocalResults(leaders.take(1), message, match, fromPhoto = true)
         }
-        val hits = photoCandidates(leaders)
         val message = when {
-            hits.isNotEmpty() -> "Сверьте имя и адрес с надписью на доске."
+            (leaders.firstOrNull()?.score ?: 0) >= 8 -> "Похожи несколько досок. Попробуйте снять только одну, чтобы были видны имя и даты."
             scores.isEmpty() -> "В каталоге пока нет фотоэталонов. Найдите доску по надписи."
             else -> "Снимите доску крупнее или найдите её по имени и адресу."
         }
-        return LocalResults(hits, message, sample = Base64.encodeToString(sample, Base64.NO_WRAP),
+        return LocalResults(emptyList(), message, sample = Base64.encodeToString(sample, Base64.NO_WRAP),
             fromPhoto = true)
     }
 }

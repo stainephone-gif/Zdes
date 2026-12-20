@@ -13,8 +13,8 @@ android {
         applicationId = "app.zdes"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.1"
+        versionCode = 10
+        versionName = "0.8"
 
         // Адрес бэкенда. На эмуляторе 10.0.2.2 — это localhost машины-хоста.
         // Для телефона в той же сети подставьте IP компьютера: http://192.168.x.x:8000
@@ -24,7 +24,7 @@ android {
     buildTypes {
         debug {
             // CI debug signing keys are temporary. Keep the original pilot and its personal references.
-            applicationIdSuffix = ".dev071"
+            applicationIdSuffix = ".dev08"
             isMinifyEnabled = false
         }
         release {
@@ -33,7 +33,7 @@ android {
         }
         create("pilot") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".pilot071"
+            applicationIdSuffix = ".pilot08"
             matchingFallbacks += listOf("release")
         }
     }
@@ -73,6 +73,16 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coil.compose)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    testLogging {
+        events("passed", "failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }

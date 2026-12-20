@@ -11,6 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import app.zdes.data.*
@@ -81,127 +86,121 @@ fun OfflineDialog(vm: AppViewModel, close: () -> Unit) {
 }
 
 @Composable
-fun OfflineList(data: LocalResults, onPick: (LocalPlaque) -> Unit, all: () -> Unit, camera: () -> Unit) {
-    if (data.fromPhoto) {
-        PhotoReview(data, onPick, all, camera)
-        return
-    }
-    var filter by rememberSaveable { mutableStateOf("") }
+fun OfflineList(screen: Screen.LocalList, vm: AppViewModel) {
+    val data = screen.data
+    val focus = LocalFocusManager.current
+    var filter by rememberSaveable { mutableStateOf(screen.query) }
+    var logged by rememberSaveable { mutableStateOf("") }
+    val words = searchWords(filter).split(' ').filter { it.isNotEmpty() }
     val matches = remember(data, filter) {
-        val words = searchWords(filter).split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty()) data.hits else data.hits.filter { hit -> words.all { it in hit.index } }
+        if (words.isEmpty() && screen.manual) emptyList()
+        else if (words.isEmpty()) data.hits else data.hits.filter { hit -> words.all { it in hit.index } }
     }
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Text("Доски · офлайн", style = MaterialTheme.typography.headlineMedium)
-        Text(data.message)
-        OutlinedTextField(value = filter, onValueChange = { filter=it.take(120) },
-            label = { Text("Имя, адрес или слова с доски") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Row {
-            TextButton(onClick = all) { Text("Весь каталог") }
-            TextButton(onClick = camera) { Text("К камере") }
+    fun record(pick: LocalPlaque? = null) {
+        focus.clearFocus()
+        if (words.isEmpty()) return
+        val p = pick ?: matches.singleOrNull()?.plaque
+        val attempt = Attempt(origin = Origin.TEXT, query = filter.trim(), name = p?.name.orEmpty(),
+            address = p?.address.orEmpty(), key = p?.key, reason = if (matches.isEmpty()) "Нет совпадений" else "")
+        if (logged.isEmpty()) {
+            vm.journal.add(attempt)
+            logged = attempt.id
+        } else if (pick != null) vm.journal.edit(logged) { attempt.copy(id = logged) }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Spacer(Modifier.height(20.dp))
+        Marker(if (screen.manual) "Поиск по надписи" else data.message)
+        Spacer(Modifier.height(10.dp))
+        Text(if (screen.manual) "Найти доску" else "Каталог", style = Display)
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(value = filter, onValueChange = { filter = it.take(120); logged = "" },
+            label = { Text("Имя, адрес или слова с доски") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { record() }),
+            modifier = Modifier.fillMaxWidth())
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (words.isNotEmpty()) {
+                Text("Найдено · ${matches.size}", Modifier.weight(1f), style = Tag)
+                TextButton(onClick = { record() }, enabled = logged.isEmpty()) {
+                    Text(if (logged.isEmpty()) "В историю" else "В истории")
+                }
+            } else if (screen.manual) Text("Введите фрагмент надписи.", Modifier.padding(vertical = 16.dp))
+            else if (!data.message.startsWith("Весь каталог"))
+                TextButton(onClick = { vm.localSearch(true) }) { Text("Весь каталог") }
         }
-        if (filter.isNotBlank() && matches.isNotEmpty()) Text("Найдено · ${matches.size}")
-        if (matches.isEmpty()) Text("Совпадений нет")
-        LazyColumn {
+        if (matches.isEmpty() && words.isNotEmpty()) Text("Попробуйте другую часть имени или адреса.")
+        LazyColumn(Modifier.weight(1f)) {
             items(matches, key = { it.plaque.key }) { hit ->
-                CardRow(hit.plaque.name, listOfNotNull(hit.plaque.address,
+                CardRow(hit.plaque.heading(), listOfNotNull(hit.plaque.streetAddress(),
                     hit.meters?.let { "около $it м" },
                     if (hit.plaque.features.isNotEmpty()) "Есть фотоэталон" else null
-                ).joinToString(" · ")) { onPick(hit.plaque) }
+                ).joinToString(" · ")) {
+                    record(hit.plaque)
+                    vm.localDetail(hit.plaque)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun PhotoReview(data: LocalResults, onPick: (LocalPlaque) -> Unit, all: () -> Unit, camera: () -> Unit) {
-    var index by rememberSaveable { mutableStateOf(0) }
-    val candidate = data.hits.getOrNull(index) ?: data.hits.firstOrNull()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text(if (candidate == null) "Доска не распознана" else "Это та доска?",
-            style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(8.dp))
-        Text(data.message)
-        Spacer(Modifier.height(18.dp))
-        if (candidate != null) {
-            Text(candidate.plaque.name, style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(8.dp))
-            Text(candidate.plaque.address, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(20.dp))
-            Button(onClick = { onPick(candidate.plaque) }) { Text("Открыть карточку") }
-            if (data.hits.size > 1) TextButton(onClick = { index = (index + 1) % data.hits.size }) {
-                Text("Другой вариант")
-            }
-        } else {
-            Button(onClick = camera) { Text("Снять ещё раз") }
-        }
-        OutlinedButton(onClick = all) { Text("Найти вручную") }
-        if (candidate != null) TextButton(onClick = camera) { Text("Снять ещё раз") }
-    }
-}
-
-@Composable
-fun OfflineCard(card: Screen.LocalCard, changeReference: () -> Unit, back: () -> Unit,
-                camera: () -> Unit, all: () -> Unit) {
+fun OfflineCard(card: Screen.LocalCard, vm: AppViewModel) {
     val p = card.plaque
     val browser = LocalUriHandler.current
     val portal = "https://data.mos.ru/opendata/2801"
-    var confirm by remember(p.key) { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
     var linkError by remember { mutableStateOf(false) }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         title = { Text(if (p.personal) "Удалить личный эталон?" else "Это доска с последнего снимка?") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(p.name)
-                Text(p.address)
-                if (!p.personal) Text("Сверьте надпись и адрес. На телефоне сохранятся только признаки изображения. Они привязаны к текущему каталогу.")
-            }
-        },
-        confirmButton = { TextButton(onClick = { confirm = false; changeReference() }) {
+        text = { Text(p.name + "\n" + p.address + if (p.personal) "" else
+            "\nСверьте адрес и надпись. В каталоге сохранятся только признаки изображения.") },
+        confirmButton = { TextButton(onClick = { confirm = false; vm.changeReference() }) {
             Text(if (p.personal) "Удалить" else "Да, сохранить")
         } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text("Отмена") } },
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
-        Text("ИЗ КАТАЛОГА НА ТЕЛЕФОНЕ", style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.height(12.dp))
-        Text(p.name, style = MaterialTheme.typography.headlineMedium)
+        val photo = vm.preview(card.attempt)
+        Marker(if (photo != null) "Доска найдена  /  на телефоне" else "Доска  /  из каталога")
         Spacer(Modifier.height(16.dp))
-        p.text.split("\n\n").forEach { part ->
+        val parts = p.text.split("\n\n")
+        val lead = parts.first().removePrefix("Надпись по данным города\n").takeUnless { it.startsWith("О доске\n") }
+        Feature(p.heading(), p.streetAddress(), lead, photo) { vm.graph(card) }
+        if (card.attempt != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(enabled = !card.busy, onClick = { vm.reject(card.attempt) }) { Text("Не та доска") }
+                TextButton(enabled = !card.busy, onClick = vm::toCamera) { Text("Ещё снимок") }
+            }
+        }
+        if (p.personal || (card.sample != null && p.features.isEmpty())) {
+            Spacer(Modifier.height(12.dp))
+            Secondary(if (p.personal) "Удалить личный эталон" else "Сохранить эталон", !card.busy) { confirm = true }
+        }
+        if (card.busy) Text("Обновляем каталог…")
+        card.note?.let { Text(it) }
+        SectionTitle("В каталоге")
+        Text(p.name, style = MaterialTheme.typography.titleMedium)
+        Text(p.address)
+        parts.forEachIndexed { i, part ->
             val title = part.substringBefore('\n')
             if (title in listOf("Надпись по данным города", "О доске", "О месте") && '\n' in part) {
                 SectionTitle(title)
                 Text(part.substringAfter('\n'), style = MaterialTheme.typography.bodyLarge)
-            } else Text(part, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(8.dp))
-        }
-        SectionTitle("Место")
-        Text(p.address)
-        if (p.personal || (card.sample != null && p.features.isEmpty())) {
-            OutlinedButton(onClick = { confirm = true }, enabled = !card.busy) {
-                Text(if (p.personal) "Удалить личный эталон" else "Сохранить эталон")
+            } else if (i > 0 || part.length > 140) {
+                Spacer(Modifier.height(12.dp))
+                Text(part, style = MaterialTheme.typography.bodyLarge)
             }
-        } else if (p.features.isNotEmpty()) Text("Фотоэталон из каталога")
-        else Text("Для поиска по фото сделайте снимок и выберите эту доску в списке.")
-        if (card.busy) Text("Обновляем каталог…")
-        card.note?.let { Text(it) }
+        }
         SectionTitle("Источник")
         Text(p.source, style = MaterialTheme.typography.bodySmall)
         if (portal in p.source) {
-            TextButton(onClick = {
-                linkError = runCatching { browser.openUri(portal) }.isFailure
-            }) { Text("Открыть набор № 2801 в браузере") }
+            TextButton(onClick = { linkError = runCatching { browser.openUri(portal) }.isFailure }) {
+                Text("Портал открытых данных Москвы ↗")
+            }
             if (linkError) Text("Не удалось открыть браузер")
         }
         Spacer(Modifier.height(16.dp))
-        if (card.direct) {
-            Button(onClick = camera, enabled = !card.busy) { Text("Ещё снимок") }
-            TextButton(onClick = all, enabled = !card.busy) { Text("Найти вручную") }
-        } else {
-            OutlinedButton(onClick = back, enabled = !card.busy) { Text("Назад") }
-            TextButton(onClick = camera, enabled = !card.busy) { Text("Ещё снимок") }
-        }
+        Secondary("Найти вручную", !card.busy) { vm.localSearch(true) }
     }
 }

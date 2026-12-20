@@ -22,43 +22,11 @@ fun ProcessingScreen(stage: String) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CircularProgressIndicator()
+        Marker("Здесь  /  поиск")
+        Spacer(Modifier.height(22.dp))
+        LinearProgressIndicator(Modifier.fillMaxWidth(), color = Signal, trackColor = Cream)
         Spacer(Modifier.height(20.dp))
-        Text("$stage…", style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-@Composable
-fun CandidatesScreen(items: List<PlaqueBrief>, onPick: (Int, Int) -> Unit, onNone: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-    ) {
-        var index by rememberSaveable { mutableStateOf(0) }
-        Text(if (items.isEmpty()) "Доска не распознана" else "Это та доска?",
-            style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Сверьте результат с надписью на доске.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(16.dp))
-        items.getOrNull(index)?.let { item ->
-            val person = item.person
-            CardRow(
-                title = person?.fullName ?: item.inscription.orEmpty().take(80).ifEmpty { "Без имени" },
-                subtitle = listOfNotNull(
-                    person?.years,
-                    item.distanceM?.let { "$it м отсюда" },
-                ).joinToString(" · ").ifEmpty { null },
-                onClick = { person?.id?.let { onPick(it, item.plaqueId) } },
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        if (items.size > 1) TextButton(onClick = { index = (index + 1) % items.size }) {
-            Text("Другой вариант")
-        }
-        TextButton(onClick = onNone) { Text("Снять ещё раз") }
+        Text("$stage…", style = Display, textAlign = TextAlign.Center)
     }
 }
 
@@ -117,13 +85,9 @@ fun FailureScreen(
             )
         }
         Spacer(Modifier.height(28.dp))
-        Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
-            Text("Снять ещё раз")
-        }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onNearby, modifier = Modifier.fillMaxWidth()) {
-            Text("Таблички рядом")
-        }
+        Action("Снять ещё раз", click = onRetry)
+        Spacer(Modifier.height(10.dp))
+        Secondary("Таблички рядом", click = onNearby)
     }
 }
 

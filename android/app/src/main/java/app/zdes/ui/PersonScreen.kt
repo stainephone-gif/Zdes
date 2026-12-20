@@ -17,11 +17,12 @@ import app.zdes.data.RelationItem
 
 @Composable
 fun PersonScreen(
-    card: PersonCard,
+    screen: Screen.Person, vm: AppViewModel,
     finds: List<Bookmark>,
     onToggle: (Bookmark) -> Unit,
-    onRelation: (RelationItem) -> Unit,
+
 ) {
+    val card = screen.card
     val uriHandler = LocalUriHandler.current
 
     Column(
@@ -30,7 +31,12 @@ fun PersonScreen(
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
     ) {
-        Text(card.fullName, style = MaterialTheme.typography.headlineMedium)
+        Marker("Карточка  /  человек")
+        Spacer(Modifier.height(16.dp))
+        Feature(card.fullName, card.plaques.firstOrNull()?.address.orEmpty(), card.fact, vm.preview(screen.attempt)) {
+            vm.graph(screen)
+        }
+        screen.attempt?.let { id -> TextButton(onClick = { vm.reject(id) }) { Text("Не та доска") } }
         Spacer(Modifier.height(4.dp))
         Text(
             listOfNotNull(card.years, card.occupation).joinToString(" · "),
@@ -50,10 +56,6 @@ fun PersonScreen(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
         )
-        card.fact?.let {
-            Spacer(Modifier.height(16.dp))
-            Text(it, style = MaterialTheme.typography.titleMedium)
-        }
         card.shortDescription?.let {
             Spacer(Modifier.height(20.dp))
             Text(it, style = MaterialTheme.typography.bodyLarge)
@@ -99,17 +101,6 @@ fun PersonScreen(
                         work.distanceM?.let { "$it м отсюда" },
                         work.builtYear?.toString(),
                     ).joinToString(" · ").ifEmpty { null },
-                )
-            }
-        }
-
-        val relations = card.relations.filter { it.caption.isNotBlank() }
-        if (relations.isNotEmpty()) {
-            SectionTitle("Связи")
-            relations.forEach { relation ->
-                CardRow(
-                    title = relation.caption,
-                    onClick = if (relation.toType == "person") ({ onRelation(relation) }) else null,
                 )
             }
         }
@@ -191,6 +182,7 @@ fun SectionTitle(text: String) {
 
 @Composable
 fun CardRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? = null) {
+    HorizontalDivider(color = Ink)
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.medium,
@@ -199,9 +191,9 @@ fun CardRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? = nu
             .padding(vertical = 4.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(title, style = MaterialTheme.typography.titleMedium)
                 subtitle?.let {
                     Text(
                         it,
