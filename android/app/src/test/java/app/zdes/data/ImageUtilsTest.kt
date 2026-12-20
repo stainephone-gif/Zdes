@@ -2,6 +2,7 @@ package app.zdes.data
 
 import app.zdes.ui.Screen
 import app.zdes.ui.destination
+import app.zdes.ui.confirmed
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -172,15 +173,53 @@ class ImageUtilsTest {
         assertFalse(DeviceLocation.usable(fix().apply { latitude = 99.0 }))
     }
 
-    @Test fun photoReviewNeverIncludesTheUnrelatedTail() {
-        fun choices(vararg scores: Int) = photoCandidates(scores.mapIndexed { i, score ->
-            LocalHit(LocalPlaque("$i", "Имя", "Адрес", "Текст", "Источник"), null, score)
-        }).map { it.score }
-        assertTrue(choices().isEmpty())
-        assertTrue(choices(7, 6, 3, 0).isEmpty())
-        assertEquals(listOf(10), choices(10, 6, 2))
-        assertEquals(listOf(40, 22), choices(40, 22, 8, 1))
-        assertEquals(listOf(18, 15, 14), choices(18, 15, 14, 13, 10))
+    @Test fun scanHasNoRouteToTheList() {
+        val p = LocalPlaque("a", "А", "Дом 1", "А", "Тест")
+        val trials = LocalResults(listOf(LocalHit(p, null, 9)), "Похожие", fromPhoto = true)
+        assertTrue(trials.destination() is Screen.Miss)
+        assertThrows(IllegalArgumentException::class.java) { Screen.LocalList(trials) }
+        val pair = listOf(PlaqueBrief(10, PersonBrief(1, "A")), PlaqueBrief(11, PersonBrief(2, "B")))
+        assertEquals(10, Recognition("matched", pair).confirmed()?.plaqueId)
+        assertNull(Recognition("ambiguous", pair).confirmed())
+        assertNull(Recognition("not_found", pair).confirmed())
+        assertNull(Recognition("matched").confirmed())
+    }
+
+    @Test fun graphDistinguishesAddressesCreditsAndProximity() {
+        val a = LocalPlaque("a", "А", "Дом 1", "О доске\nСкульптор — Автор А.", "Тест", 55.75, 37.63)
+        val b = a.copy(key = "b", name = "Б")
+        val c = a.copy(key = "c", name = "В", address = "Дом 2")
+        val d = c.copy(key = "d", name = "Г", text = "", lat = 55.751)
+        val e = d.copy(key = "e", lat = 56.0)
+        val nodes = plaqueLinks(a, listOf(a, b, c, d, e)).filter { it.target != null }
+        assertEquals(listOf("b", "c", "d"), nodes.map { it.target?.key })
+        assertEquals(listOf("Один адрес", "Скульптор", "Рядом"), nodes.map { it.kind })
+        assertTrue(plaqueLinks(e, listOf(e)).none { it.target != null })
+    }
+
+    @Test fun journalPersistsAndRemovesOptInPhotos() {
+        val context = RuntimeEnvironment.getApplication()
+        val log = Journal(context)
+        log.clear()
+        val a = Attempt(origin = Origin.GALLERY, reason = "Нет совпадений")
+        log.add(a)
+        assertFalse(log.file(a.id).exists())
+        log.edit(a.id) { it.copy(note = "=1+2") }
+        log.attach(a.id, jpeg(200, 200))
+        val restored = Journal(context)
+        assertTrue(restored.entries.value.single().missed)
+        assertTrue(restored.entries.value.single().attached)
+        assertTrue(journalCsv(restored.entries.value).contains("'=1+2"))
+        assertTrue(restored.file(a.id).exists())
+        restored.remove(a.id)
+        assertFalse(restored.file(a.id).exists())
+        assertTrue(Journal(context).entries.value.isEmpty())
+        restored.add(a)
+        restored.attach(a.id, jpeg(200, 200))
+        repeat(100) { restored.add(Attempt(origin = Origin.CAMERA)) }
+        assertEquals(100, restored.entries.value.size)
+        assertFalse(restored.file(a.id).exists())
+        restored.clear()
     }
 
     @Test fun localFirstAndAutomaticWidening() {
@@ -210,7 +249,6 @@ class ImageUtilsTest {
                 assertEquals(other.lat, remote.match?.lat)
                 assertEquals(listOf("b"), remote.hits.map { it.plaque.key })
                 val card = remote.destination() as Screen.LocalCard
-                assertTrue(card.direct)
                 assertEquals("b", card.plaque.key)
                 assertNull(card.sample)
                 assertEquals("b", catalog.find(secondFrame, null).match?.key)
@@ -221,9 +259,9 @@ class ImageUtilsTest {
                 install(listOf(a, other.copy(features = a.features), first.copy(key = "no-ref")))
                 val ambiguous = catalog.find(frame, fix())
                 assertNull(ambiguous.match)
-                assertTrue(ambiguous.destination() is Screen.LocalList)
+                assertTrue(ambiguous.destination() is Screen.Miss)
                 assertTrue(ambiguous.fromPhoto)
-                assertEquals(listOf("a", "b"), ambiguous.hits.map { it.plaque.key })
+                assertTrue(ambiguous.hits.isEmpty())
                 assertEquals(3, catalog.find(null, null).hits.size)
                 install(listOf(a, b.copy(lat = a.lat, lon = a.lon)))
                 assertEquals("b", catalog.find(secondFrame, fix()).match?.key)
@@ -233,6 +271,7 @@ class ImageUtilsTest {
                 val blank = jpeg(480, 640, rectangles = 0)
                 val low = catalog.find(blank, fix())
                 assertTrue(low.fromPhoto && low.hits.isEmpty())
+                assertTrue(low.destination() is Screen.Miss)
                 assertNull(low.sample)
                 assertNull(low.match)
                 val dummy = Base64.encodeToString(ByteArray(160), Base64.NO_WRAP)

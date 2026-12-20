@@ -47,3 +47,28 @@ fun ZdesTheme(content: @Composable () -> Unit) {
         content = content,
     )
 }
+
+val Signal = Color(0xFFFE3A3A)
+val Cream = Color(0xFFF5F0E8)
+val Ink = Color.Black
+val Display = TextStyle(fontWeight = FontWeight.Black, fontSize = 40.sp, lineHeight = 41.sp, letterSpacing = (-1.3).sp)
+val Tag = TextStyle(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+    fontSize = 11.sp, lineHeight = 15.sp, letterSpacing = 0.4.sp)
+
+@Composable
+fun FieldTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = Ink, onPrimary = Color.White, secondary = Signal, onSecondary = Ink,
+            background = Color.White, onBackground = Ink, surface = Color.White, onSurface = Ink,
+            surfaceVariant = Cream, onSurfaceVariant = Ink, outline = Ink, outlineVariant = Ink,
+            surfaceTint = Color.Transparent,
+        ),
+        typography = AppTypography.copy(
+            headlineMedium = Display,
+            bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 22.sp),
+            labelMedium = Tag,
+        ),
+        content = content,
+    )
+}
