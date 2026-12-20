@@ -338,7 +338,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val response = withContext(Dispatchers.IO) { Api.recognize(photo, location, add) }
             val first = response.confirmed()
             val personId = first?.person?.id
-            if (personId != null && first != null) {
+            if (personId != null) {
                 replace(Screen.Processing("Собираю материалы"))
                 Screen.Person(withContext(Dispatchers.IO) {
                     Api.person(personId, location?.latitude, location?.longitude, first.plaqueId)

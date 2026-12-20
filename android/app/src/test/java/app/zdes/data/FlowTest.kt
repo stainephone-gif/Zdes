@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Looper
+import org.robolectric.Shadows.shadowOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -30,6 +32,16 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FlowTest {
     @get:Rule val ui = createComposeRule()
+
+    private fun awaitScreen(condition: () -> Boolean) {
+        // IO/Default resume the ViewModel on Android's paused main looper.
+        // Advancing only the Compose frame clock leaves those callbacks pending.
+        ui.waitUntil(15000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            condition()
+        }
+        ui.waitForIdle()
+    }
 
     @Test fun oneFrameOneCardThenGraphAndRejectedAttempt() {
         val app = RuntimeEnvironment.getApplication()
@@ -63,14 +75,14 @@ class FlowTest {
             FieldTheme { Page(screen, vm) }
         }
         ui.runOnIdle { vm.recognize(jpeg, false, false) }
-        ui.waitUntil(15000) { vm.current !is Screen.Processing }
+        awaitScreen { vm.current !is Screen.Processing }
         assertTrue(vm.current is Screen.LocalCard)
         assertEquals(2, vm.stack.value.size)
         ui.onNodeWithText("Вторая доска").assertDoesNotExist()
-        ui.onNodeWithText("Граф связей").performClick()
-        ui.waitUntil(15000) { vm.current is Screen.Graph }
+        ui.onNodeWithText("Граф связей").performScrollTo().performClick()
+        awaitScreen { vm.current is Screen.Graph }
         ui.onNodeWithText("Перейти к этой доске").performScrollTo().performClick()
-        ui.waitUntil(15000) { vm.current is Screen.Graph && vm.stack.value.size == 4 }
+        awaitScreen { vm.current is Screen.Graph && vm.stack.value.size == 4 }
         assertEquals(b, ((vm.current as Screen.Graph).focus as Screen.LocalCard).plaque)
         ui.runOnIdle { vm.back(); vm.back() }
         ui.onNodeWithText("Не та доска").performScrollTo().performClick()
@@ -79,7 +91,7 @@ class FlowTest {
         ui.runOnIdle { vm.back() }
         assertEquals(Screen.Camera, vm.current)
         ui.runOnIdle { vm.recognize(byteArrayOf(0), false, true) }
-        ui.waitUntil(15000) { vm.current is Screen.Miss }
+        awaitScreen { vm.current is Screen.Miss }
         assertEquals(2, vm.journal.entries.value.size)
         ui.onNodeWithText("Вторая доска").assertDoesNotExist()
         ui.onNodeWithText("История запросов").performScrollTo().performClick()
